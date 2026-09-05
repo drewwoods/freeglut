@@ -84,7 +84,7 @@ SFG_State fgState = { { -1, -1, GL_FALSE },  /* Position */
                       NULL,                   /* ErrorFuncData */
                       NULL,                   /* WarningFunc */
                       NULL,                   /* WarningFuncData */
-                      { { { FG_CAP_RED, { FG_NONE, 0 } } }, 0, 0, GL_FALSE } /* DisplayStrCriteria */
+                      { { { FG_CAP_RED, { FG_NONE, 0 } } }, 0, 0, GL_FALSE, GL_FALSE } /* DisplayStrCriteria */
 };
 
 
@@ -263,6 +263,9 @@ void fgDeinitialize( void )
     fgState.Size.Use = GL_TRUE;
 
     fgState.DisplayMode = GLUT_RGBA | GLUT_SINGLE | GLUT_DEPTH;
+
+    /* Reset display-string criteria along with the default display mode. */
+    memset( &fgState.DisplayStrCriteria, 0, sizeof( FGDisplayStringCriteria ) );
 
     fgState.DirectContext  = GLUT_TRY_DIRECT_CONTEXT;
     fgState.ForceIconic         = GL_FALSE;
@@ -535,7 +538,9 @@ void FGAPIENTRY glutInitDisplayString( const char* displayMode )
 
         for ( i = 0; i < NUM_TOKENS; i++ )
         {
-            if ( strncmp( token, Tokens[i], cleanlength ) == 0 ) break;
+            /* Match complete names to distinguish rgb/rgba and acc/acca. */
+            if ( strlen( Tokens[i] ) == cleanlength &&
+                 strncmp( token, Tokens[i], cleanlength ) == 0 ) break;
         }
 
         parsed = parseCriteria( token );
@@ -589,9 +594,8 @@ void FGAPIENTRY glutInitDisplayString( const char* displayMode )
             fghAddCriterion( dsc, FG_CAP_DEPTH, parsed, fghMakeCriterion(FG_GTE, 12) );
             break;
 
-        case 7:  /* "double":  Double buffering. GLUT models this as criterion
-                  * DOUBLEBUFFER=value, so "double=0" means single-buffered. */
-            if ( !( parsed.comparison == FG_EQ && parsed.value == 0 ) )
+        case 7:  /* "double": Set the flag when the comparator accepts 1. */
+            if ( fghCriterionPasses( parsed, 1 ) )
                 glut_state_flag |= GLUT_DOUBLE;
             break;
 
@@ -604,9 +608,13 @@ void FGAPIENTRY glutInitDisplayString( const char* displayMode )
             fghAddCriterion( dsc, FG_CAP_BUFFER, parsed, fghMakeCriterion(FG_GTE, 1) );
             break;
 
-        case 10:  /* "num":  Select Nth matching configuration */
+        case 10:  /* "num": Select a 1-based configuration ordinal.
+                   * Track presence separately so num=0 is rejected. */
             if ( parsed.comparison == FG_EQ && parsed.value >= 0 )
-                dsc->num = parsed.value;
+            {
+                dsc->num     = parsed.value;
+                dsc->haveNum = GL_TRUE;
+            }
             break;
 
         case 11:  /* "red":  Red color buffer precision. Default >=1 */
@@ -652,8 +660,8 @@ void FGAPIENTRY glutInitDisplayString( const char* displayMode )
             glut_state_flag |= GLUT_SINGLE;
             break;
 
-        case 17:  /* "stereo":  Stereo color buffer. "stereo=0" means no stereo */
-            if ( !( parsed.comparison == FG_EQ && parsed.value == 0 ) )
+        case 17:  /* "stereo": Set the flag when the comparator accepts 1. */
+            if ( fghCriterionPasses( parsed, 1 ) )
                 glut_state_flag |= GLUT_STEREO;
             break;
 

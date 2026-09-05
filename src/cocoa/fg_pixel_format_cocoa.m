@@ -25,7 +25,12 @@
 
 #include "fg_pixel_format_cocoa.h"
 
-enum { FG_COCOA_MAX_PIXEL_FORMAT_ATTRS = 128 };
+enum {
+    FG_COCOA_MAX_PIXEL_FORMAT_ATTRS = 128,
+    FG_COCOA_MAX_CANDIDATES         = 12,   /* request values per dimension  */
+    FG_COCOA_MAX_RESULTS            = 64,   /* distinct formats kept         */
+    FG_COCOA_MAX_REQUESTS           = 2048  /* maximum requests per search   */
+};
 
 static GLboolean fghCocoaUsesUnsupportedPixelMode( void )
 {
@@ -41,89 +46,172 @@ static GLboolean fghCocoaUsesUnsupportedPixelMode( void )
     return GL_FALSE;
 }
 
-/* Smallest value of a capability that can satisfy one criterion, clamped to
- * what the platform can plausibly provide. For < and <= this is the bound
- * itself (they prefer MORE under the bound, per GLUT's findMatch scoring);
- * NSOpenGLPixelFormat then rounds to the closest supported value. */
-static int fghWeightForCriterion( FGCriterion criterion, int maxWeight )
-{
-    switch ( criterion.comparison ) {
-    case FG_EQ:
-        return criterion.value;
-    case FG_NEQ:
-        /* Anything but the value; ask for nothing unless 0 is forbidden. */
-        return ( criterion.value == 0 ) ? 1 : 0;
-    case FG_LT:
-        return MAX( 0, MIN( maxWeight, criterion.value - 1 ) );
-    case FG_LTE:
-        return MAX( 0, MIN( maxWeight, criterion.value ) );
-    case FG_GT:
-        return MIN( maxWeight, criterion.value + 1 );
-    case FG_GTE:
-    case FG_MIN:
-        return MIN( maxWeight, MAX( 0, criterion.value ) );
-    case FG_NONE:
-    case FG_UNSPECIFIED:
-    default:
-        return 0;
-    }
-}
+/* -- PIXEL FORMAT SEARCH SPACE -------------------------------------------- */
 
-/* NSOpenGLPixelFormat has no enumeration API; it returns one closest format,
- * so the request must be a single value per capability. Use the largest
- * weight over all entries for the capability (user tokens plus the appended
- * unspecified-capability defaults), which is the smallest request that can
- * satisfy every criterion at once. The authoritative accept/reject test
- * remains fghCriteriaPass() over the full ordered entry list afterwards. */
-static int fghCapabilityWeight( FGCapability capability, int maxWeight )
+/* NSOpenGLPixelFormat returns one format per request. Search candidate
+ * requests, then filter and rank the returned formats with the shared
+ * criteria logic. fghDimensions defines the search order. */
+
+typedef enum {
+    FG_COCOA_DIM_COLOR,    /* NSOpenGLPFAColorSize,  per RGB channel */
+    FG_COCOA_DIM_ALPHA,    /* NSOpenGLPFAAlphaSize                   */
+    FG_COCOA_DIM_ACCUM,    /* NSOpenGLPFAAccumSize,  per channel     */
+    FG_COCOA_DIM_DEPTH,    /* NSOpenGLPFADepthSize                   */
+    FG_COCOA_DIM_STENCIL,  /* NSOpenGLPFAStencilSize                 */
+    FG_COCOA_DIM_AUX,      /* NSOpenGLPFAAuxBuffers                  */
+    FG_COCOA_DIM_SAMPLES,  /* NSOpenGLPFASamples                     */
+    FG_COCOA_DIM_COUNT
+} FGCocoaDimension;
+
+static const FGCapability fghColorCaps[]   = { FG_CAP_RED, FG_CAP_GREEN, FG_CAP_BLUE };
+static const FGCapability fghAlphaCaps[]   = { FG_CAP_ALPHA };
+static const FGCapability fghAccumCaps[]   = { FG_CAP_ACCUM_RED, FG_CAP_ACCUM_GREEN,
+                                               FG_CAP_ACCUM_BLUE, FG_CAP_ACCUM_ALPHA };
+static const FGCapability fghDepthCaps[]   = { FG_CAP_DEPTH };
+static const FGCapability fghStencilCaps[] = { FG_CAP_STENCIL };
+static const FGCapability fghAuxCaps[]     = { FG_CAP_AUX };
+static const FGCapability fghSamplesCaps[] = { FG_CAP_SAMPLES };
+
+/* Ascending search seeds, supplemented by values from the display string.
+ * Returned formats are validated; sizes omitted from the search may be missed. */
+static const int fghColorSeeds[]   = { 5, 8, 10, 16 };
+static const int fghAlphaSeeds[]   = { 0, 8, 16 };
+static const int fghAccumSeeds[]   = { 0, 8, 16, 32 };
+static const int fghDepthSeeds[]   = { 0, 16, 24, 32 };
+static const int fghStencilSeeds[] = { 0, 1, 8 };
+static const int fghAuxSeeds[]     = { 0, 1, 2, 3, 4 };
+static const int fghSamplesSeeds[] = { 0, 2, 4, 8, 16 };
+
+typedef struct {
+    const FGCapability *caps;       /* capabilities this request value drives */
+    int                 capCount;
+    const int          *seeds;
+    int                 seedCount;
+    int                 maxValue;
+    GLboolean           climb;      /* stop at the first passing request */
+} FGCocoaDimensionInfo;
+
+/* Search combinations of depth, stencil, accumulation, aux and sample counts.
+ * Within each combination, try color and alpha sizes in ascending order and
+ * stop at the first passing format to prefer the smallest suitable request.
+ * COLOR and ALPHA must remain first: their loops run inside the other
+ * dimensions' combination loop. */
+static const FGCocoaDimensionInfo fghDimensions[FG_COCOA_DIM_COUNT] = {
+    { fghColorCaps,   3, fghColorSeeds,   4, 16, GL_TRUE  },
+    { fghAlphaCaps,   1, fghAlphaSeeds,   3, 16, GL_TRUE  },
+    { fghAccumCaps,   4, fghAccumSeeds,   4, 32, GL_FALSE },
+    { fghDepthCaps,   1, fghDepthSeeds,   4, 32, GL_FALSE },
+    { fghStencilCaps, 1, fghStencilSeeds, 3,  8, GL_FALSE },
+    { fghAuxCaps,     1, fghAuxSeeds,     5,  4, GL_FALSE },
+    { fghSamplesCaps, 1, fghSamplesSeeds, 5, 16, GL_FALSE }
+};
+
+/* First dimension included in the combination loop. */
+#define FG_COCOA_DIM_FIRST_FANOUT FG_COCOA_DIM_ACCUM
+
+static void fghAddCandidate( int *values, int *count, int value, int maxValue )
 {
-    const FGDisplayStringCriteria *c = &fgState.DisplayStrCriteria;
-    int weight = 0;
     int i;
 
-    for ( i = 0; i < c->count; i++ ) {
-        if ( c->entries[i].capability != capability )
-            continue;
-        weight = MAX( weight, fghWeightForCriterion( c->entries[i].criterion, maxWeight ) );
-    }
-    return weight;
+    if ( value < 0 || value > maxValue || *count >= FG_COCOA_MAX_CANDIDATES )
+        return;
+
+    for ( i = 0; i < *count; i++ )
+        if ( values[i] == value )
+            return;
+
+    values[( *count )++] = value;
 }
 
-/* samplesRequest overrides the sample count computed from the criteria when
- * >= 0; pass -1 for the default. Needed because NSOpenGLPixelFormat rounds a
- * sample request UP to the next supported count, so upper-bound criteria
- * ("samples<4") must be retried with smaller requests until one lands under
- * the bound (4 -> rejected by the filter -> retry 3 -> Apple has no 3 ->
- * rounds to 4 again... -> retry 2 -> satisfied). */
-static int fghBuildAttrsFromCriteria( NSOpenGLPixelFormatAttribute *attrs, int samplesRequest )
+static GLboolean fghDimensionOwnsCapability( const FGCocoaDimensionInfo *info,
+                                             FGCapability capability )
+{
+    int i;
+
+    for ( i = 0; i < info->capCount; i++ )
+        if ( info->caps[i] == capability )
+            return GL_TRUE;
+
+    return GL_FALSE;
+}
+
+/* Write ascending request candidates to out[] and return their count.
+ * Color and alpha retain all candidates. Other dimensions retain only the
+ * smallest unless a criterion prefers larger values, limiting the search.
+ * Zero means no candidate satisfies this dimension's criteria. */
+static int fghBuildDimensionCandidates( const FGDisplayStringCriteria *c,
+                                        FGCocoaDimension dimension, int *out )
+{
+    const FGCocoaDimensionInfo *info = &fghDimensions[dimension];
+    int pool[FG_COCOA_MAX_CANDIDATES];
+    int poolCount   = 0;
+    int prefersMore = 0;
+    int count       = 0;
+    int i, j;
+
+    for ( i = 0; i < info->seedCount; i++ )
+        fghAddCandidate( pool, &poolCount, info->seeds[i], info->maxValue );
+
+    for ( i = 0; i < c->count; i++ ) {
+        const FGCriterion *crit = &c->entries[i].criterion;
+
+        if ( !fghDimensionOwnsCapability( info, c->entries[i].capability ) )
+            continue;
+
+        if ( fghCriterionPreference( crit->comparison ) > 0 )
+            prefersMore = 1;
+
+        /* Include explicit bounds and adjacent values for strict comparisons. */
+        fghAddCandidate( pool, &poolCount, crit->value, info->maxValue );
+        if ( crit->comparison == FG_GT )
+            fghAddCandidate( pool, &poolCount, crit->value + 1, info->maxValue );
+        if ( crit->comparison == FG_LT )
+            fghAddCandidate( pool, &poolCount, crit->value - 1, info->maxValue );
+    }
+
+    /* Sort ascending to visit the smallest allowed request first. */
+    for ( i = 1; i < poolCount; i++ ) {
+        int key = pool[i];
+
+        for ( j = i - 1; j >= 0 && pool[j] > key; j-- )
+            pool[j + 1] = pool[j];
+        pool[j + 1] = key;
+    }
+
+    for ( i = 0; i < poolCount; i++ ) {
+        GLboolean allowed = GL_TRUE;
+
+        for ( j = 0; j < c->count && allowed; j++ )
+            if ( fghDimensionOwnsCapability( info, c->entries[j].capability ) &&
+                 !fghCriterionPasses( c->entries[j].criterion, pool[i] ) )
+                allowed = GL_FALSE;
+
+        if ( !allowed )
+            continue;
+
+        out[count++] = pool[i];
+        if ( !info->climb && !prefersMore )
+            break;
+    }
+
+    return count;
+}
+
+/* -- ATTRIBUTE LISTS ------------------------------------------------------ */
+
+static int fghBuildAttrsFromRequest( NSOpenGLPixelFormatAttribute *attrs, const int *request )
 {
     int n = 0;
-    int colorBits, alphaBits, accumBits, depthBits, stencilBits, auxBuffers, samples;
-
-    colorBits = MAX( fghCapabilityWeight( FG_CAP_RED, 16 ),
-                MAX( fghCapabilityWeight( FG_CAP_GREEN, 16 ),
-                     fghCapabilityWeight( FG_CAP_BLUE, 16 ) ) ) * 3;
-    alphaBits = fghCapabilityWeight( FG_CAP_ALPHA, 16 );
-
-    accumBits = MAX( fghCapabilityWeight( FG_CAP_ACCUM_RED, 32 ),
-                MAX( fghCapabilityWeight( FG_CAP_ACCUM_GREEN, 32 ),
-                MAX( fghCapabilityWeight( FG_CAP_ACCUM_BLUE, 32 ),
-                     fghCapabilityWeight( FG_CAP_ACCUM_ALPHA, 32 ) ) ) ) * 4;
-
-    depthBits   = fghCapabilityWeight( FG_CAP_DEPTH, 32 );
-    stencilBits = fghCapabilityWeight( FG_CAP_STENCIL, 8 );
-    auxBuffers  = fghCapabilityWeight( FG_CAP_AUX, 4 );
-    samples     = ( samplesRequest >= 0 ) ? samplesRequest
-                                          : fghCapabilityWeight( FG_CAP_SAMPLES, 16 );
+    int colorBits   = request[FG_COCOA_DIM_COLOR] * 3;
+    int alphaBits   = request[FG_COCOA_DIM_ALPHA];
+    int accumBits   = request[FG_COCOA_DIM_ACCUM] * 4;
+    int depthBits   = request[FG_COCOA_DIM_DEPTH];
+    int stencilBits = request[FG_COCOA_DIM_STENCIL];
+    int auxBuffers  = request[FG_COCOA_DIM_AUX];
+    int samples     = request[FG_COCOA_DIM_SAMPLES];
 
     attrs[n++] = NSOpenGLPFAAccelerated;
-    /* ClosestPolicy applies to NSOpenGLPFAColorSize only (not depth, accum or
-     * samples): pick the color size closest to the request instead of rounding
-     * up toward the device depth. On current macOS hardware this is moot (the
-     * only non-float color format is 32-bit 8888 -- verified: removing this
-     * attribute changes nothing in dstrprobe --self-test), but it keeps
-     * upper-bound color criteria ("red<8") satisfiable on any hardware that
-     * does expose smaller color formats, which rounding up would skip. */
+    /* Request color precision close to the supplied size. */
     attrs[n++] = NSOpenGLPFAClosestPolicy;
 
     if ( colorBits > 0 ) {
@@ -198,13 +286,12 @@ static int fghBuildAttrsFromDisplayMode( NSOpenGLPixelFormatAttribute *attrs )
     return n;
 }
 
+/* NULL uses DisplayMode; otherwise use the candidate request. */
 static void fghBuildPixelFormatAttrs( NSOpenGLPixelFormatAttribute *attrs, GLboolean isMenu,
-                                      int samplesRequest )
+                                      const int *request )
 {
-    int attrIndex = fghBuildAttrsFromDisplayMode( attrs );
-
-    if ( fgState.DisplayStrCriteria.haveDisplayString )
-        attrIndex = fghBuildAttrsFromCriteria( attrs, samplesRequest );
+    int attrIndex = request ? fghBuildAttrsFromRequest( attrs, request )
+                            : fghBuildAttrsFromDisplayMode( attrs );
 
     if ( fgState.DisplayMode & GLUT_DOUBLE )
         attrs[attrIndex++] = NSOpenGLPFADoubleBuffer;
@@ -230,9 +317,9 @@ static int fghGetPixelFormatValue( NSOpenGLPixelFormat *pixelFormat, NSOpenGLPix
     return value;
 }
 
-static GLboolean fghPixelFormatMatchesDisplayString( NSOpenGLPixelFormat *pixelFormat )
+/* Read format capabilities for shared filtering and ranking. */
+static void fghReadPixelFormatValues( NSOpenGLPixelFormat *pixelFormat, int *values )
 {
-    int values[FG_CAP_COUNT];
     int colorSize    = fghGetPixelFormatValue( pixelFormat, NSOpenGLPFAColorSize );
     int alphaSize    = fghGetPixelFormatValue( pixelFormat, NSOpenGLPFAAlphaSize );
     int accumSize    = fghGetPixelFormatValue( pixelFormat, NSOpenGLPFAAccumSize );
@@ -259,17 +346,12 @@ static GLboolean fghPixelFormatMatchesDisplayString( NSOpenGLPixelFormat *pixelF
     values[FG_CAP_ACCUM_ALPHA] = accumSize / 4;
     values[FG_CAP_SAMPLES]     = samples;
     values[FG_CAP_AUX]         = auxBuffers;
-    values[FG_CAP_BUFFER]      = colorSize + alphaSize;
+    /* Use normalized RGB bits so the total includes alpha exactly once. */
+    values[FG_CAP_BUFFER]      = rgbColorSize + alphaSize;
     /* Only hardware-accelerated formats are requested (NSOpenGLPFAAccelerated),
      * so no format ever carries a slow caveat; "slow=1" is unsatisfiable. */
     values[FG_CAP_SLOW]        = 0;
 
-    /* Exact comparators ("=") must match exactly per the man page. macOS
-     * reports a fixed accumulation precision (32 bits/channel), so e.g.
-     * "acca=16" is genuinely impossible here while "acca~16" / "acca>=16"
-     * are satisfied -- this is the spec-correct behaviour and is enforced
-     * uniformly by the shared filter. */
-    return fghCriteriaPass( &fgState.DisplayStrCriteria, values );
 }
 
 static GLboolean fghPixelFormatMatchesRequestedFlags( NSOpenGLPixelFormat *pixelFormat )
@@ -309,36 +391,152 @@ GLboolean fgCocoaIsValidContextRequest( int majorVersion, int minorVersion, int 
     return GL_FALSE;
 }
 
-/* Build the closest pixel format for one specific sample request and accept
- * it only if it satisfies the criteria and requested flags. */
-static NSOpenGLPixelFormat *fghTryCreatePixelFormat( GLboolean isMenu, int samplesRequest )
+
+/* -- SELECTION ------------------------------------------------------------ */
+
+static NSOpenGLPixelFormat *fghCreatePixelFormatForRequest( GLboolean isMenu, const int *request )
 {
     NSOpenGLPixelFormatAttribute attrs[FG_COCOA_MAX_PIXEL_FORMAT_ATTRS];
-    NSOpenGLPixelFormat         *pixelFormat;
 
-    fghBuildPixelFormatAttrs( attrs, isMenu, samplesRequest );
+    fghBuildPixelFormatAttrs( attrs, isMenu, request );
+    return [[NSOpenGLPixelFormat alloc] initWithAttributes:attrs];
+}
 
-    pixelFormat = [[NSOpenGLPixelFormat alloc] initWithAttributes:attrs];
+/* Record a matching format. Return GL_TRUE for any match, including duplicates
+ * and matches beyond the result limit. */
+static GLboolean fghRecordCandidateFormat( GLboolean isMenu, const int *request,
+                                           int requests[][FG_COCOA_DIM_COUNT],
+                                           int values[][FG_CAP_COUNT], int *found )
+{
+    NSOpenGLPixelFormat *pixelFormat = fghCreatePixelFormatForRequest( isMenu, request );
+    int       candidateValues[FG_CAP_COUNT];
+    GLboolean passed;
+    int       i;
+
     if ( !pixelFormat )
-        return nil;
+        return GL_FALSE;
 
-    if ( fgState.DisplayStrCriteria.haveDisplayString && !fghPixelFormatMatchesDisplayString( pixelFormat ) ) {
-        [pixelFormat release];
-        return nil;
+    fghReadPixelFormatValues( pixelFormat, candidateValues );
+    passed = ( fghCriteriaPass( &fgState.DisplayStrCriteria, candidateValues ) &&
+               fghPixelFormatMatchesRequestedFlags( pixelFormat ) ) ? GL_TRUE : GL_FALSE;
+    [pixelFormat release];
+
+    if ( !passed )
+        return GL_FALSE;
+
+    /* Deduplicate formats by the capabilities used for ranking. */
+    for ( i = 0; i < *found; i++ )
+        if ( memcmp( values[i], candidateValues, sizeof candidateValues ) == 0 )
+            return GL_TRUE;
+
+    if ( *found < FG_COCOA_MAX_RESULTS ) {
+        memcpy( values[*found], candidateValues, sizeof candidateValues );
+        memcpy( requests[*found], request, (size_t)FG_COCOA_DIM_COUNT * sizeof( int ) );
+        ( *found )++;
+    }
+    return GL_TRUE;
+}
+
+/* Collect distinct matching formats and their requests, up to the search
+ * limits. Try color and alpha in ascending order for each combination of
+ * the other dimensions. Return the number of recorded formats. */
+static int fghCollectCandidateFormats( GLboolean isMenu,
+                                       int requests[][FG_COCOA_DIM_COUNT],
+                                       int values[][FG_CAP_COUNT] )
+{
+    const FGDisplayStringCriteria *c = &fgState.DisplayStrCriteria;
+    int candidates[FG_COCOA_DIM_COUNT][FG_COCOA_MAX_CANDIDATES];
+    int candidateCount[FG_COCOA_DIM_COUNT];
+    int index[FG_COCOA_DIM_COUNT];
+    int request[FG_COCOA_DIM_COUNT];
+    int found = 0;
+    int tried = 0;
+    int d;
+
+    for ( d = 0; d < FG_COCOA_DIM_COUNT; d++ ) {
+        candidateCount[d] =
+            fghBuildDimensionCandidates( c, (FGCocoaDimension)d, candidates[d] );
+        /* Every dimension needs at least one candidate. */
+        if ( candidateCount[d] == 0 )
+            return 0;
+        index[d] = 0;
     }
 
-    if ( !fghPixelFormatMatchesRequestedFlags( pixelFormat ) ) {
-        [pixelFormat release];
-        return nil;
+    for ( ; ; ) {
+        GLboolean landed = GL_FALSE;
+        int ci, ai;
+
+        for ( d = FG_COCOA_DIM_FIRST_FANOUT; d < FG_COCOA_DIM_COUNT; d++ )
+            request[d] = candidates[d][index[d]];
+
+        for ( ci = 0; ci < candidateCount[FG_COCOA_DIM_COLOR] && !landed; ci++ ) {
+            for ( ai = 0; ai < candidateCount[FG_COCOA_DIM_ALPHA] && !landed; ai++ ) {
+                request[FG_COCOA_DIM_COLOR] = candidates[FG_COCOA_DIM_COLOR][ci];
+                request[FG_COCOA_DIM_ALPHA] = candidates[FG_COCOA_DIM_ALPHA][ai];
+
+                if ( ++tried > FG_COCOA_MAX_REQUESTS )
+                    return found;
+
+                landed = fghRecordCandidateFormat( isMenu, request, requests, values, &found );
+            }
+        }
+
+        /* Advance to the next combination of request values. */
+        for ( d = FG_COCOA_DIM_COUNT - 1; d >= FG_COCOA_DIM_FIRST_FANOUT; d-- ) {
+            if ( ++index[d] < candidateCount[d] )
+                break;
+            index[d] = 0;
+        }
+        if ( d < FG_COCOA_DIM_FIRST_FANOUT )
+            break;
     }
 
-    return pixelFormat;
+    return found;
+}
+
+static NSOpenGLPixelFormat *fghSelectPixelFormatByCriteria( GLboolean isMenu )
+{
+    const FGDisplayStringCriteria *c = &fgState.DisplayStrCriteria;
+    int requests[FG_COCOA_MAX_RESULTS][FG_COCOA_DIM_COUNT];
+    int values[FG_COCOA_MAX_RESULTS][FG_CAP_COUNT];
+    int order[FG_COCOA_MAX_RESULTS];
+    int count, chosen, i, j;
+
+    count = fghCollectCandidateFormats( isMenu, requests, values );
+    if ( count == 0 )
+        return nil;
+
+    for ( i = 0; i < count; i++ )
+        order[i] = i;
+
+    /* Rank by left-to-right criterion precedence, retaining search order
+     * for ties. */
+    for ( i = 1; i < count; i++ ) {
+        int key = order[i];
+
+        for ( j = i - 1;
+              j >= 0 && fghCriteriaCompare( c, values[order[j]], values[key] ) > 0;
+              j-- )
+            order[j + 1] = order[j];
+        order[j + 1] = key;
+    }
+
+    /* num is a 1-based index into the distinct formats found by this search.
+     * Out-of-range indices have no match. */
+    if ( c->haveNum )
+        chosen = ( c->num >= 1 && c->num <= count ) ? order[c->num - 1] : -1;
+    else
+        chosen = order[0];
+
+    if ( chosen < 0 )
+        return nil;
+
+    return fghCreatePixelFormatForRequest( isMenu, requests[chosen] );
 }
 
 NSOpenGLPixelFormat *fgCocoaCreatePixelFormat( GLboolean isMenu )
 {
     NSOpenGLPixelFormat *pixelFormat;
-    int samplesRequest;
 
     if ( fghCocoaUsesUnsupportedPixelMode( ) )
         return nil;
@@ -348,25 +546,16 @@ NSOpenGLPixelFormat *fgCocoaCreatePixelFormat( GLboolean isMenu )
         return nil;
     }
 
-    pixelFormat = fghTryCreatePixelFormat( isMenu, -1 );
-    if ( pixelFormat || !fgState.DisplayStrCriteria.haveDisplayString )
-        return pixelFormat;
+    if ( fgState.DisplayStrCriteria.haveDisplayString )
+        return fghSelectPixelFormatByCriteria( isMenu );
 
-    /* NSOpenGLPixelFormat rounds sample counts UP to the next supported
-     * value, so a request derived from an upper-bound criterion (e.g.
-     * "samples<4" requests 3, Apple rounds to 4, the filter rejects it) can
-     * miss configurations that do satisfy the criteria. Retry with smaller
-     * sample requests; descending order preserves the prefer-more ranking of
-     * < and <=. Other capabilities only round down, so only samples needs
-     * this. */
-    for ( samplesRequest = fghCapabilityWeight( FG_CAP_SAMPLES, 16 ) - 1;
-          samplesRequest >= 0; samplesRequest-- ) {
-        pixelFormat = fghTryCreatePixelFormat( isMenu, samplesRequest );
-        if ( pixelFormat )
-            return pixelFormat;
+    pixelFormat = fghCreatePixelFormatForRequest( isMenu, NULL );
+    if ( pixelFormat && !fghPixelFormatMatchesRequestedFlags( pixelFormat ) ) {
+        [pixelFormat release];
+        pixelFormat = nil;
     }
 
-    return nil;
+    return pixelFormat;
 }
 
 GLboolean fgCocoaIsDisplayModePossible( GLboolean isMenu )

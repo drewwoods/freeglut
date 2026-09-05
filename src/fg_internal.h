@@ -385,7 +385,8 @@ typedef struct {
 typedef struct {
     FGCapabilityCriterion entries[FG_MAX_DISPLAY_CRITERIA];
     int       count;
-    int       num;                /* select Nth matching config (0 = best) */
+    int       num;                /* Nth matching config, indexed from 1 */
+    GLboolean haveNum;            /* TRUE if a "num" selection is specified */
     GLboolean haveDisplayString;  /* TRUE once glutInitDisplayString was called */
 } FGDisplayStringCriteria;
 
@@ -403,6 +404,12 @@ void fghAddCriterion( FGDisplayStringCriteria *c, FGCapability capability,
 
 /* Hard filter: do all criteria pass? values[] is indexed by FGCapability. */
 GLboolean fghCriteriaPass( const FGDisplayStringCriteria *c, const int *values );
+
+/* Test one framebuffer value against a criterion. */
+GLboolean fghCriterionPasses( FGCriterion crit, int fbvalue );
+
+/* Ranking direction: +1 prefers larger values, -1 smaller, 0 filters only. */
+int fghCriterionPreference( FGCriterionComparison comparison );
 
 /* Append low-priority criteria for every capability the display string did
  * not mention (samples=0, accum/aux/depth/stencil ~0, RGB >=1 + alpha ~0

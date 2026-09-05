@@ -56,7 +56,7 @@ void fghAddCriterion( FGDisplayStringCriteria *c, FGCapability capability,
     c->count++;
 }
 
-static GLboolean fghCriterionPasses( FGCriterion crit, int fbvalue )
+GLboolean fghCriterionPasses( FGCriterion crit, int fbvalue )
 {
     switch ( crit.comparison ) {
     case FG_EQ:   return ( fbvalue == crit.value ) ? GL_TRUE : GL_FALSE;
@@ -155,14 +155,9 @@ void fghAppendUnspecifiedCriteriaDefaults( FGDisplayStringCriteria *c, GLboolean
         fghAddCriterion( c, FG_CAP_STENCIL, preferZero, preferZero );
 }
 
-/* Ranking direction per original GLUT findMatch() scoring: <, <=, > and >=
- * all maximise (fbvalue - cvalue), i.e. prefer MORE (for < and <= that means
- * the closest value under the bound -- this is what makes bare "samples",
- * which defaults to "<=4", actually pick 4 samples rather than 0). Only ~
- * (FG_MIN) prefers less; = and != are exact (no ranking contribution).
- * Note the man page's "preferring larger difference" wording for < and <=
- * contradicts the GLUT implementation; the implementation wins. */
-static int fghPreferenceDir( FGCriterionComparison comparison )
+/* <, <=, > and >= prefer larger matching values; ~ prefers smaller values.
+ * = and != filter without contributing to ranking. */
+int fghCriterionPreference( FGCriterionComparison comparison )
 {
     switch ( comparison ) {
     case FG_GT:
@@ -184,7 +179,7 @@ int fghCriteriaCompare( const FGDisplayStringCriteria *c,
 
     for ( i = 0; i < c->count; i++ ) {
         const FGCapabilityCriterion *e = &c->entries[ i ];
-        int dir = fghPreferenceDir( e->criterion.comparison );
+        int dir = fghCriterionPreference( e->criterion.comparison );
         int va, vb;
 
         if ( dir == 0 )

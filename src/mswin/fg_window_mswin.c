@@ -301,6 +301,18 @@ static GLboolean fghReadPixelFormatValues( HDC hdc, int pixelformat,
                            WGL_TYPE_COLORINDEX_ARB : WGL_TYPE_RGBA_ARB ) )
             return GL_FALSE;
 
+        if ( fgState.DisplayMode & GLUT_SRGB )
+        {
+            int srgbAttrib = WGL_FRAMEBUFFER_SRGB_CAPABLE_ARB;
+            int srgbValue  = 0;
+
+            /* Query sRGB separately so unsupported attributes cannot fail
+             * the batch query. Require confirmed sRGB support. */
+            if ( !getAttribiv( hdc, pixelformat, 0, 1, &srgbAttrib, &srgbValue ) ||
+                 !srgbValue )
+                return GL_FALSE;
+        }
+
         values[FG_CAP_RED]         = v[5];
         values[FG_CAP_GREEN]       = v[6];
         values[FG_CAP_BLUE]        = v[7];
@@ -334,6 +346,10 @@ static GLboolean fghReadPixelFormatValues( HDC hdc, int pixelformat,
             return GL_FALSE;
         if ( pfd.iPixelType != ( ( fgState.DisplayMode & GLUT_INDEX ) ?
                                      PFD_TYPE_COLORINDEX : PFD_TYPE_RGBA ) )
+            return GL_FALSE;
+
+        /* GDI descriptors cannot confirm the requested sRGB support. */
+        if ( fgState.DisplayMode & GLUT_SRGB )
             return GL_FALSE;
 
         values[FG_CAP_RED]         = pfd.cRedBits;
@@ -471,8 +487,8 @@ static int fghChoosePixelFormatByCriteria( HDC hdc )
         {
             /* "num" selects the Nth matching format in ranked order, 1-indexed
              * per GLUT ("num=1" is the best match); out of range = no match. */
-            if ( c->num > 0 )
-                chosen = ( c->num <= matchCount ) ? matches[c->num - 1] : 0;
+            if ( c->haveNum )
+                chosen = ( c->num >= 1 && c->num <= matchCount ) ? matches[c->num - 1] : 0;
             else
                 chosen = matches[0];
         }

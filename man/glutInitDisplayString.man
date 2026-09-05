@@ -157,7 +157,8 @@ A special capability name indicating where the value represents the
 Nth frame buffer configuration matching the description string.
 When not specified, glutInitDisplayString also returns the first
 (best matching) configuration.  num requires a compartor and
-numeric value.
+numeric value.  Configurations are numbered from 1: "num=1"
+selects the best match, and "num=0" is unsatisfiable.
 .TP 8
 .B red
 Red color buffer precision in bits.

@@ -105,8 +105,8 @@ static int fghSelectConfigByCriteria(Display *dpy, GLXFBConfig *fbconfigArray,
 
     /* "num" selects the Nth matching config in ranked order, 1-indexed per
      * GLUT ("num=1" is the best match); out of range means no match. */
-    if (c->num > 0)
-        chosen = (c->num <= matchCount) ? matches[c->num - 1] : -1;
+    if (c->haveNum)
+        chosen = (c->num >= 1 && c->num <= matchCount) ? matches[c->num - 1] : -1;
     else
         chosen = matches[0];
 
@@ -135,7 +135,9 @@ int fghChooseConfig(GLXFBConfig* fbconfig)
     ATTRIB_VAL( GLX_RED_SIZE,   1 );
     ATTRIB_VAL( GLX_GREEN_SIZE, 1 );
     ATTRIB_VAL( GLX_BLUE_SIZE,  1 );
-    if( fgState.DisplayMode & GLUT_ALPHA ) {
+    /* Display-string criteria control alpha size, including zero bits. */
+    if( ( fgState.DisplayMode & GLUT_ALPHA ) &&
+        !fgState.DisplayStrCriteria.haveDisplayString ) {
       ATTRIB_VAL( GLX_ALPHA_SIZE, 1 );
     }
   }
