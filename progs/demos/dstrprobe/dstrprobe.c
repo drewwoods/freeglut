@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 
 #ifdef _WIN32
 #  include <io.h>
@@ -79,6 +80,8 @@ static void print_help( const char *progname )
         "Options:\n"
         "  --self-test                Run the built-in test suite (detail mode).\n"
         "  --self-test-summary        Run the built-in test suite (summary mode).\n"
+        "                             Both modes check actual attributes and ranking;\n"
+        "                             hardware-dependent comparisons may be skipped.\n"
         "  --display-mode-reset-test  Verify that glutInitDisplayMode resets the display\n"
         "                             string state set by a prior glutInitDisplayString call.\n"
         "  --help, -h                 Show this help text.\n"
@@ -124,7 +127,57 @@ typedef struct ProbeResult {
     int auxBuffers;
     int samples;
     int sampleBuffers;
+    int bufferBits;
+    int assertions;
+    int failures;
 } ProbeResult;
+
+/* Explicit test expectations, independent of the display-string parser. */
+typedef enum CheckComparison { CHECK_EQ, CHECK_NEQ, CHECK_LT, CHECK_LE, CHECK_GT, CHECK_GE } CheckComparison;
+
+typedef struct AttributeCheck {
+    const char *caseName;
+    const char *attribute;
+    size_t offset;
+    CheckComparison comparison;
+    int expected;
+} AttributeCheck;
+
+#define ATTRIBUTE_CHECK(name, field, op, value) \
+    { name, #field, offsetof( ProbeResult, field ), CHECK_##op, value }
+
+static int attribute_value( const ProbeResult *result, size_t offset )
+{
+    return *(const int *)( (const unsigned char *)result + offset );
+}
+
+static int comparison_passes( int actual, CheckComparison comparison, int expected )
+{
+    switch ( comparison ) {
+    case CHECK_EQ:  return actual == expected;
+    case CHECK_NEQ: return actual != expected;
+    case CHECK_LT:  return actual < expected;
+    case CHECK_LE:  return actual <= expected;
+    case CHECK_GT:  return actual > expected;
+    case CHECK_GE:  return actual >= expected;
+    }
+    return 0;
+}
+
+static const char *comparison_name( CheckComparison comparison )
+{
+    static const char *names[] = { "=", "!=", "<", "<=", ">", ">=" };
+    return names[comparison];
+}
+
+static const char *case_status( const ProbeCase *probeCase, const ProbeResult *result )
+{
+    if ( result->failures )
+        return "fail";
+    if ( probeCase->type == PROBE_CASE_TYPE_PLATFORM_SPECIFIC && !result->haveDetails )
+        return "skip";
+    return "pass";
+}
 
 static int query_gl_int( GLenum pname )
 {
@@ -183,6 +236,8 @@ static int probe_display_string( int collectWindowDetails, ProbeResult *result )
     result->auxBuffers     = query_gl_int( GL_AUX_BUFFERS );
     result->samples        = query_gl_int( GL_SAMPLES );
     result->sampleBuffers  = query_gl_int( GL_SAMPLE_BUFFERS );
+    result->bufferBits     = result->rgbaMode ?
+        result->redBits + result->greenBits + result->blueBits + result->alphaBits : result->indexBits;
 
     glutDestroyWindow( window );
 
@@ -359,21 +414,10 @@ static void print_probe_result_summary( const ProbeCase *probeCase, const char *
             ns_str, ms_b_str, swap_char, caveat );
 
     if ( probeCase ) {
-        const char *status = "platform";
-        const char *sc     = "";
-        const char *sr     = "";
-
-        if ( probeCase->type != PROBE_CASE_TYPE_PLATFORM_SPECIFIC ) {
-            int expected = ( probeCase->type == PROBE_CASE_TYPE_VALID );
-            if ( expected == result->possible ) {
-                status = "pass";
-                sc     = ansi_green( );
-            } else {
-                status = "fail";
-                sc     = ansi_red( );
-            }
-            sr = ansi_reset( );
-        }
+        const char *status = case_status( probeCase, result );
+        const char *sc = result->failures ? ansi_red( ) :
+            ( strcmp( status, "pass" ) == 0 ? ansi_green( ) : "" );
+        const char *sr = ansi_reset( );
         printf( "  %-22s (%s%s%s)  \"%s\"", probeCase->name, sc, status, sr, displayString ? displayString : "" );
     } else {
         if ( displayString ) {
@@ -394,7 +438,22 @@ static const ProbeCase g_self_test_cases[] = {
         "Bare stencil token defaults to ~1: stencil-capable but preferring the least stencil" },
     { "rgba8_depth24", "red>=8 green>=8 blue>=8 alpha>=8 depth>=24", PROBE_CASE_TYPE_VALID, "Typical modern RGBA8 plus depth configuration" },
     { "depth_eq_16", "depth=16", PROBE_CASE_TYPE_PLATFORM_SPECIFIC, "Platform-dependent exact 16-bit depth availability" },
-    { "depth_neq_16", "depth!=16", PROBE_CASE_TYPE_PLATFORM_SPECIFIC, "Useful for checking NEQ comparator handling across implementations" },
+    { "depth_neq_16", "depth!=16", PROBE_CASE_TYPE_PLATFORM_SPECIFIC,
+        "NEQ only excludes 16: zero depth is valid and must not fail this test" },
+    { "depth_usable_neq_16", "depth depth!=16", PROBE_CASE_TYPE_PLATFORM_SPECIFIC,
+        "Require at least 12 depth bits, exclude 16, and prefer greater precision" },
+    { "alpha_eq_0", "red=8 green=8 blue=8 alpha=0", PROBE_CASE_TYPE_PLATFORM_SPECIFIC,
+        "An explicit zero-alpha constraint must not become a positive-alpha prefilter" },
+    { "buffer_eq_32", "rgba=8 buffer=32", PROBE_CASE_TYPE_PLATFORM_SPECIFIC,
+        "RGBA8 has 32 total color bits, including alpha exactly once" },
+    { "buffer_eq_40", "rgba=8 buffer=40", PROBE_CASE_TYPE_INVALID,
+        "Four exact 8-bit channels cannot form a 40-bit color buffer" },
+    { "num_eq_0", "rgb num=0", PROBE_CASE_TYPE_INVALID,
+        "Matching configuration ordinals start at one" },
+    { "double_neq_1", "rgb double!=1", PROBE_CASE_TYPE_PLATFORM_SPECIFIC,
+        "An explicit boolean exclusion requires a non-double-buffered format" },
+    { "stereo_neq_1", "rgb stereo!=1", PROBE_CASE_TYPE_PLATFORM_SPECIFIC,
+        "An explicit boolean exclusion requires a non-stereo format" },
     { "samples_default", "samples", PROBE_CASE_TYPE_PLATFORM_SPECIFIC,
         "Bare samples defaults to <=4 preferring more (i.e. requests multisampling if available)" },
     { "samples_eq_4", "samples=4", PROBE_CASE_TYPE_PLATFORM_SPECIFIC, "Platform-dependent exact multisample count request" },
@@ -439,10 +498,217 @@ static const ProbeCase g_self_test_cases[] = {
 };
 #define NUM_SELF_TEST_CASES ( (int)( sizeof( g_self_test_cases ) / sizeof( g_self_test_cases[0] ) ) )
 
+/* Platform-specific availability is not an excuse to return attributes that
+ * violate a request: every successful probe is checked against these facts. */
+static const AttributeCheck g_attribute_checks[] = {
+    ATTRIBUTE_CHECK( "rgb_single", rgbaMode, EQ, 1 ),
+    ATTRIBUTE_CHECK( "rgb_double", rgbaMode, EQ, 1 ),
+    ATTRIBUTE_CHECK( "single", rgbaMode, EQ, 1 ),
+    ATTRIBUTE_CHECK( "basic_rgb_depth", rgbaMode, EQ, 1 ),
+    ATTRIBUTE_CHECK( "rgba_alpha_depth", rgbaMode, EQ, 1 ),
+    ATTRIBUTE_CHECK( "rgba_depth_stencil", rgbaMode, EQ, 1 ),
+    ATTRIBUTE_CHECK( "rgba8_depth24", rgbaMode, EQ, 1 ),
+    ATTRIBUTE_CHECK( "rgb_double", doublebuffer, EQ, 1 ),
+    ATTRIBUTE_CHECK( "basic_rgb_depth", doublebuffer, EQ, 1 ),
+    ATTRIBUTE_CHECK( "bare_value_tokens", doublebuffer, EQ, 1 ),
+    ATTRIBUTE_CHECK( "basic_rgb_depth", depthBits, GE, 12 ),
+    ATTRIBUTE_CHECK( "rgba_alpha_depth", depthBits, GE, 12 ),
+    ATTRIBUTE_CHECK( "rgba_depth_stencil", depthBits, GE, 12 ),
+    ATTRIBUTE_CHECK( "bare_value_tokens", depthBits, GE, 12 ),
+    ATTRIBUTE_CHECK( "depth_usable_neq_16", depthBits, GE, 12 ),
+    ATTRIBUTE_CHECK( "rgba8_depth24", redBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "rgba8_depth24", greenBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "rgba8_depth24", blueBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "rgba8_depth24", alphaBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "rgba8_depth24", depthBits, GE, 24 ),
+    ATTRIBUTE_CHECK( "rgba_alpha_depth", alphaBits, GE, 1 ),
+    ATTRIBUTE_CHECK( "rgba_depth_stencil", stencilBits, GE, 1 ),
+    ATTRIBUTE_CHECK( "depth_eq_16", depthBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "depth_neq_16", depthBits, NEQ, 16 ),
+    ATTRIBUTE_CHECK( "depth_usable_neq_16", depthBits, NEQ, 16 ),
+    ATTRIBUTE_CHECK( "alpha_eq_0", alphaBits, EQ, 0 ),
+    ATTRIBUTE_CHECK( "buffer_eq_32", bufferBits, EQ, 32 ),
+    ATTRIBUTE_CHECK( "double_neq_1", doublebuffer, EQ, 0 ),
+    ATTRIBUTE_CHECK( "stereo_neq_1", stereo, EQ, 0 ),
+    ATTRIBUTE_CHECK( "samples_default", samples, LE, 4 ),
+    ATTRIBUTE_CHECK( "samples_lte_4", samples, LE, 4 ),
+    ATTRIBUTE_CHECK( "samples_lt_4", samples, LT, 4 ),
+    ATTRIBUTE_CHECK( "samples_eq_4", samples, EQ, 4 ),
+    ATTRIBUTE_CHECK( "samples_eq_2", samples, EQ, 2 ),
+    ATTRIBUTE_CHECK( "samples_eq_4", sampleBuffers, GT, 0 ),
+    ATTRIBUTE_CHECK( "samples_eq_2", sampleBuffers, GT, 0 ),
+    ATTRIBUTE_CHECK( "stencil_samples_combo", stencilBits, GE, 2 ),
+    ATTRIBUTE_CHECK( "stencil_samples_combo", depthBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "stencil_samples_combo", samples, LE, 4 ),
+    ATTRIBUTE_CHECK( "stereo", stereo, EQ, 1 ),
+    ATTRIBUTE_CHECK( "acca", accumRedBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca", accumGreenBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca", accumBlueBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca", accumAlphaBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca_fast", accumRedBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca_fast", accumGreenBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca_fast", accumBlueBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca_fast", accumAlphaBits, GE, 8 ),
+    ATTRIBUTE_CHECK( "acca_eq_16", accumRedBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "acca_eq_16", accumGreenBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "acca_eq_16", accumBlueBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "acca_eq_16", accumAlphaBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", accumRedBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", accumGreenBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", accumBlueBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", accumAlphaBits, EQ, 16 ),
+    ATTRIBUTE_CHECK( "acca_min_16", accumRedBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "acca_min_16", accumGreenBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "acca_min_16", accumBlueBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "acca_min_16", accumAlphaBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", accumRedBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", accumGreenBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", accumBlueBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", accumAlphaBits, GE, 16 ),
+    ATTRIBUTE_CHECK( "auxbufs_eq_1", auxBuffers, EQ, 1 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", depthBits, GE, 24 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", depthBits, GE, 24 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", samples, EQ, 4 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", samples, EQ, 4 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", auxBuffers, GE, 2 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", auxBuffers, GE, 2 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", auxBuffers, GE, 2 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", auxBuffers, GE, 2 ),
+    ATTRIBUTE_CHECK( "complex_acca_eq_combo", stencilBits, GE, 1 ),
+    ATTRIBUTE_CHECK( "complex_acca_min_combo", stencilBits, GE, 1 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", stencilBits, GE, 1 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", stencilBits, GE, 1 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", depthBits, EQ, 24 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", depthBits, GE, 24 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", redBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", greenBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", blueBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", alphaBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", redBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", greenBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", blueBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", alphaBits, EQ, 8 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", samples, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", accumRedBits, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", accumGreenBits, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", accumBlueBits, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_eq_24", accumAlphaBits, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", samples, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", accumRedBits, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", accumGreenBits, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", accumBlueBits, GT, 0 ),
+    ATTRIBUTE_CHECK( "complex_user_depth_min_24", accumAlphaBits, GT, 0 ),
+};
+
+static void validate_case( const ProbeCase *probeCase, ProbeResult *result )
+{
+    size_t i;
+
+    if ( probeCase->type != PROBE_CASE_TYPE_PLATFORM_SPECIFIC ) {
+        int expected = probeCase->type == PROBE_CASE_TYPE_VALID;
+        result->assertions++;
+        if ( result->possible != expected ) {
+            result->failures++;
+            printf( "FAIL %s: possible expected=%d actual=%d\n",
+                    probeCase->name, expected, result->possible );
+        }
+    }
+    if ( !result->haveDetails )
+        return;
+
+    for ( i = 0; i < sizeof( g_attribute_checks ) / sizeof( g_attribute_checks[0] ); i++ ) {
+        const AttributeCheck *check = &g_attribute_checks[i];
+        int actual;
+
+        if ( strcmp( probeCase->name, check->caseName ) != 0 )
+            continue;
+        actual = attribute_value( result, check->offset );
+        result->assertions++;
+        if ( !comparison_passes( actual, check->comparison, check->expected ) ) {
+            result->failures++;
+            printf( "FAIL %s: %s expected%s%d actual=%d\n", probeCase->name,
+                    check->attribute, comparison_name( check->comparison ), check->expected, actual );
+        }
+    }
+}
+
+/* The reference demonstrates that a suitable configuration exists on this
+ * machine. Unsupported references are skipped, never counted as passes.
+ * Ranking comparisons pin slow=0 so the implicit higher-priority preference
+ * for fast configurations cannot outweigh the attribute being compared.
+ * requiredReference is -1 when any returned value is suitable evidence. */
+typedef struct ComparisonCase {
+    const char *name;
+    const char *referenceString;
+    const char *displayString;
+    const char *attribute;
+    size_t offset;
+    CheckComparison comparison;
+    int requiredReference;
+} ComparisonCase;
+
+#define COMPARISON_CASE(name, reference, target, field, op, required) \
+    { name, reference, target, #field, offsetof( ProbeResult, field ), CHECK_##op, required }
+
+static const ComparisonCase g_comparison_cases[] = {
+    COMPARISON_CASE( "rgb_alpha_preference", "red=8 green=8 blue=8", "rgb=8", alphaBits, LE, -1 ),
+    COMPARISON_CASE( "alpha_zero_available", "red=8 green=8 blue=8", "red=8 green=8 blue=8 alpha=0", alphaBits, EQ, 0 ),
+    COMPARISON_CASE( "alpha_upper_bound", "red=8 green=8 blue=8", "red=8 green=8 blue=8 alpha<1", alphaBits, EQ, 0 ),
+    COMPARISON_CASE( "depth_usable_neq", "depth>=24 slow=0", "depth depth!=16 slow=0", depthBits, GE, -1 ),
+    COMPARISON_CASE( "depth_redundant_bound", "depth=0", "depth=0 depth<=32", depthBits, EQ, 0 ),
+    COMPARISON_CASE( "samples_gte_2_ranking", "samples=4 slow=0", "samples>=2 slow=0", samples, GE, 4 ),
+    COMPARISON_CASE( "samples_gt_0_ranking", "samples=4 slow=0", "samples>0 slow=0", samples, GE, 4 ),
+    COMPARISON_CASE( "samples_gte_0_ranking", "samples=4 slow=0", "samples>=0 slow=0", samples, GE, 4 ),
+    COMPARISON_CASE( "samples_lte_4_ranking", "samples=4 slow=0", "samples<=4 slow=0", samples, EQ, 4 ),
+    COMPARISON_CASE( "samples_lt_4_ranking", "samples=2 slow=0", "samples<4 slow=0", samples, GE, 2 ),
+    COMPARISON_CASE( "samples_less_first", "samples=0 slow=0", "samples~0 samples<=4 slow=0", samples, EQ, 0 ),
+    COMPARISON_CASE( "samples_more_first", "samples=4 slow=0", "samples<=4 samples~0 slow=0", samples, EQ, 4 ),
+    COMPARISON_CASE( "aux_redundant_bound", "auxbufs=1", "auxbufs=1 auxbufs<=4", auxBuffers, EQ, 1 ),
+    COMPARISON_CASE( "aux_neq_usable", "auxbufs=2", "auxbufs!=1 auxbufs>0", auxBuffers, GE, 2 ),
+    COMPARISON_CASE( "buffer_total_bits", "rgba=8", "rgba=8 buffer=32", bufferBits, EQ, 32 ),
+    COMPARISON_CASE( "stereo_exclusion", "rgb stereo=0", "rgb stereo!=1", stereo, EQ, 0 ),
+};
+
+static int run_comparison_tests( int *skipped )
+{
+    size_t i;
+    int failures = 0;
+
+    for ( i = 0; i < sizeof( g_comparison_cases ) / sizeof( g_comparison_cases[0] ); i++ ) {
+        const ComparisonCase *test = &g_comparison_cases[i];
+        ProbeResult reference, actual;
+        int referenceValue, actualValue, passed;
+
+        glutInitDisplayString( (char *)test->referenceString );
+        probe_display_string( 1, &reference );
+        referenceValue = attribute_value( &reference, test->offset );
+        if ( !reference.haveDetails ||
+             ( test->requiredReference >= 0 && referenceValue != test->requiredReference ) ) {
+            (*skipped)++;
+            printf( "comparison=%s status=skip reference=\"%s\" reason=no_suitable_reference\n",
+                    test->name, test->referenceString );
+            continue;
+        }
+
+        glutInitDisplayString( (char *)test->displayString );
+        probe_display_string( 1, &actual );
+        actualValue = attribute_value( &actual, test->offset );
+        passed = actual.haveDetails && comparison_passes( actualValue, test->comparison, referenceValue );
+        if ( !passed )
+            failures++;
+        printf( "comparison=%s status=%s%s%s %s expected%s%d actual=%d possible=%d reference=\"%s\" request=\"%s\"\n",
+                test->name, passed ? ansi_green( ) : ansi_red( ), passed ? "pass" : "fail", ansi_reset( ),
+                test->attribute, comparison_name( test->comparison ), referenceValue,
+                actual.haveDetails ? actualValue : -1, actual.possible, test->referenceString, test->displayString );
+    }
+    return failures;
+}
+
 static int run_self_test( int summaryMode )
 {
     ProbeResult results[NUM_SELF_TEST_CASES];
     int failures = 0;
+    int skipped = 0;
     int i;
 
     print_gl_info_banner( );
@@ -452,6 +718,7 @@ static int run_self_test( int summaryMode )
 
         glutInitDisplayString( (char *)probeCase->displayString );
         probe_display_string( 1, &results[i] );
+        validate_case( probeCase, &results[i] );
 
         if ( !summaryMode ) {
             print_probe_result_detail( probeCase->displayString, &results[i] );
@@ -471,14 +738,15 @@ static int run_self_test( int summaryMode )
 
             if ( probeCase->note )
                 printf( "note=%s\n", probeCase->note );
+            printf( "validation=%s assertions=%d failures=%d\n",
+                    case_status( probeCase, &results[i] ), results[i].assertions, results[i].failures );
             printf( "\n" );
         }
 
-        if ( probeCase->type != PROBE_CASE_TYPE_PLATFORM_SPECIFIC ) {
-            int expected = ( probeCase->type == PROBE_CASE_TYPE_VALID );
-            if ( results[i].possible != expected )
-                failures++;
-        }
+        if ( results[i].failures )
+            failures++;
+        if ( strcmp( case_status( probeCase, &results[i] ), "skip" ) == 0 )
+            skipped++;
     }
 
     /* glxinfo-style table of every probed configuration. */
@@ -487,6 +755,8 @@ static int run_self_test( int summaryMode )
         print_probe_result_summary( &g_self_test_cases[i], g_self_test_cases[i].displayString,
                                     &results[i], i );
 
+    failures += run_comparison_tests( &skipped );
+    printf( "self_test_skipped=%d\n", skipped );
     printf( "self_test_failures=%d\n", failures );
     return failures ? 1 : 0;
 }
