@@ -24,6 +24,7 @@
 #import <Cocoa/Cocoa.h>
 
 #include "fg_pixel_format_cocoa.h"
+#include "fg_present_cocoa.h"
 
 void fghOnReshapeNotify( SFG_Window *window, int width, int height, GLboolean forceNotify );
 void fghOnPositionNotify( SFG_Window *window, int x, int y, GLboolean forceNotify );
@@ -33,22 +34,12 @@ void fgPlatformPositionWindow( SFG_Window *window, int x, int y );
 
 NSCursor *fghCocoaEffectiveCursor( const SFG_Window *window ); /* see fg_cursor_cocoa.m */
 
-/* CVDisplayLink callback function */
-CVReturn fgDisplayLinkCallback( CVDisplayLinkRef displayLink,
-    const CVTimeStamp                           *now,
-    const CVTimeStamp                           *outputTime,
-    CVOptionFlags                                flagsIn,
-    CVOptionFlags                               *flagsOut,
-    void                                        *displayLinkContext );
-
 enum { FG_MOUSE_WHEEL_Y = 0, FG_MOUSE_WHEEL_X = 1 };
 /*
  * XQuartz uses a 1.0 increment for its continuous scroll valuators:
  * https://github.com/XQuartz/xorg-server/blob/0ea9b595891f2f31915538192961f3404d9ca699/hw/xquartz/darwin.c#L344-L345
  */
 static const double fgWheelStep = 1.0;
-
-BOOL shouldQuit = NO;
 
 static NSRect fghUsableScreenFrameForWindow( const SFG_Window *window )
 {
@@ -140,7 +131,6 @@ static void fghCocoaContentOriginToFreeglut( const SFG_Window *window, NSRect co
     else {
         self.closeRequested = YES;
         glutDestroyWindow( self.fgWindow->ID ); // Queue freeglut cleanup
-        shouldQuit = YES;
 
         // Handle ActionOnWindowClose the same way X11 and Windows do
         if ( fgState.ActionOnWindowClose == GLUT_ACTION_EXIT ) {
@@ -1259,25 +1249,6 @@ void fgPlatformOpenWindow( SFG_Window *window,
     window->State.Width  = window->State.pWState.FrameBufferWidth;
     window->State.Height = window->State.pWState.FrameBufferHeight;
 
-    //
-    // 9. Setup CVLinkDisplay for VSync
-    //
-
-    // Create and configure CVDisplayLink, if not already created
-#ifdef USE_CVDISPLAYLINK
-    if ( ( fgState.DisplayMode & GLUT_DOUBLE ) && !fgDisplay.pDisplay.DisplayLink ) {
-        CVDisplayLinkCreateWithActiveCGDisplays( (CVDisplayLinkRef *)&fgDisplay.pDisplay.DisplayLink );
-        CVDisplayLinkSetOutputCallback( fgDisplay.pDisplay.DisplayLink, &fgDisplayLinkCallback, nil );
-        CVDisplayLinkStart( fgDisplay.pDisplay.DisplayLink );
-    }
-#else
-    // As of macOS 26, VSync is not functional, so CVDisplayLink is the recommended way to handle VSync
-
-    // Set the swap interval parameter
-    GLint swapInterval = 1; // 1 for VSync, 0 for no VSync
-    [glContext setValues:&swapInterval forParameter:NSOpenGLContextParameterSwapInterval];
-#endif
-
     DBG( "OpenGL Version: %s", glGetString( GL_VERSION ) );
     DBG( "Window: %dx%d\tFramebuffer: %dx%d",
         w,
@@ -1298,6 +1269,8 @@ void fgPlatformCloseWindow( SFG_Window *window )
     fgWindowDelegate    *delegate    = (fgWindowDelegate *)[nsWindow delegate];
     NSOpenGLPixelFormat *pixelFormat = window->Window.pContext.PixelFormat;
     fgOpenGLView        *view        = window->Window.pContext.View;
+
+    fgCocoaDestroyPresenter( window );
 
     // Unbind OpenGL context from the view
     if ( context ) {

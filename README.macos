@@ -68,6 +68,22 @@ on any other UNIX system.
 Link with `-lGL` if you're using the X11/GLX version of freeglut, or with
 `-framework OpenGL` if you're using the Cocoa version.
 
+Frame pacing (Cocoa)
+--------------------
+`glutSwapBuffers` waits for the refresh of the display the window is on. Use
+`glutSwapInterval` to change that for the current window: 0 does not wait, and n
+shows one frame every n refreshes.
+
+Frames are shown through a Core Animation layer that covers the window's own
+OpenGL surface. In double-buffered windows the front buffer is therefore not
+what is on screen: drawing to `GL_FRONT` has no visible effect, and reading from
+it does not return the last frame. Read `GL_BACK` instead, which keeps its
+contents after a swap. If a program depends on the front buffer, set the
+`FREEGLUT_NO_LAYER_PRESENT` environment variable to go back to swapping the
+OpenGL surface, at the cost of less even frame delivery. Single-buffered windows
+are not affected.
+
+
 Known issues
 ------------
 Some versions of XQuartz do not map the option keys to ALT by default, making

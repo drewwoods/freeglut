@@ -22,9 +22,9 @@
 #include <GL/freeglut.h>
 #include "../fg_internal.h"
 #include "../fg_init.h"
+#include "fg_present_cocoa.h"
 
 #import <Cocoa/Cocoa.h>
-#import <CoreVideo/CVDisplayLink.h>
 #include <sys/time.h>
 
 fg_time_t fgPlatformSystemTime( void );
@@ -135,9 +135,6 @@ void fgPlatformInitialize( const char *displayName )
     fgDisplay.ScreenWidthMM         = displaySizeMM.width;
     fgDisplay.ScreenHeightMM        = displaySizeMM.height;
 
-    // Prepare for CVDisplayLink (used for VSync)
-    fgDisplay.pDisplay.DisplayLink = NULL; // Will be set up later in window creation
-
     fgState.Time = fgPlatformSystemTime( );
 
     // Clear the modifiers state
@@ -172,11 +169,7 @@ void fgPlatformCloseDisplay( void )
     AUTORELEASE_POOL;
 
     // Clean up display-related resources
-    if ( fgDisplay.pDisplay.DisplayLink != NULL ) {
-        CVDisplayLinkStop( fgDisplay.pDisplay.DisplayLink );
-        CVDisplayLinkRelease( fgDisplay.pDisplay.DisplayLink );
-        fgDisplay.pDisplay.DisplayLink = NULL;
-    }
+    fgCocoaReleaseDisplayClocks( );
 }
 
 void fgPlatformDestroyContext( SFG_PlatformDisplay pDisplay, SFG_WindowContextType MContext )

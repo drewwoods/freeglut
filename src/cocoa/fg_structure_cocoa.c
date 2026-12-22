@@ -24,6 +24,7 @@ void fgPlatformCreateWindow( SFG_Window *window )
 {
     window->Window.pContext.PixelFormat     = NULL;
     window->Window.pContext.View            = NULL;
+    window->Window.pContext.SwapInterval    = 1;
     window->State.pWState.FrameBufferHeight = -1;
     window->State.pWState.FrameBufferWidth  = -1;
 }

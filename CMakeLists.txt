@@ -259,6 +259,8 @@ ELSEIF(FREEGLUT_COCOA)
         src/cocoa/fg_main_cocoa.m
         src/cocoa/fg_pixel_format_cocoa.h
         src/cocoa/fg_pixel_format_cocoa.m
+        src/cocoa/fg_present_cocoa.h
+        src/cocoa/fg_present_cocoa.m
         src/cocoa/fg_spaceball_cocoa.m
         src/cocoa/fg_state_cocoa.m
         src/cocoa/fg_window_cocoa.m
@@ -516,7 +518,10 @@ IF(FREEGLUT_COCOA)
     FIND_LIBRARY(COCOA_FRAMEWORK Cocoa)
     FIND_LIBRARY(IOKIT_FRAMEWORK IOKit)
     FIND_LIBRARY(COREVIDEO_FRAMEWORK CoreVideo)
-    LIST(APPEND LIBS ${COCOA_FRAMEWORK} ${OPENGL_FRAMEWORK} ${IOKIT_FRAMEWORK} ${COREVIDEO_FRAMEWORK})
+    FIND_LIBRARY(IOSURFACE_FRAMEWORK IOSurface)
+    FIND_LIBRARY(QUARTZCORE_FRAMEWORK QuartzCore)
+    LIST(APPEND LIBS ${COCOA_FRAMEWORK} ${OPENGL_FRAMEWORK} ${IOKIT_FRAMEWORK} ${COREVIDEO_FRAMEWORK}
+         ${IOSURFACE_FRAMEWORK} ${QUARTZCORE_FRAMEWORK})
     SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-deprecated-declarations")
     IF(FREEGLUT_COCOA_SCROLLING_DELTA)
         ADD_DEFINITIONS(-DFREEGLUT_COCOA_SCROLLING_DELTA)

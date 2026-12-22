@@ -26,9 +26,6 @@
 #define UNIMPLEMENTED_WARNING
 #endif
 
-/* Use CVDisplayLink for display synchronization */
-#define USE_CVDISPLAYLINK
-
 #include <unistd.h>
 
 #if defined( __GNUC__ ) && !defined( FGUNUSED )
@@ -84,7 +81,7 @@ static inline void autorelease_pool_cleanup( void **pool )
 
 /* Platform-specific display structure */
 struct CocoaPlatformDisplay {
-    void *DisplayLink; /* Core Video Display Link for vsync - CVDisplayLinkRef */
+    void *Clocks; /* Refresh clocks of the displays in use - FGDisplayClock* list */
 };
 
 /* Per SFG_Window context. Instanced for new GLUT windows or subwindows */
@@ -92,6 +89,13 @@ struct CocoaPlatformContext {
     void *PixelFormat; /* Pixel format - NSOpenGLPixelFormat* */
     void *View;        /* This window or subwindow's view - NSOpenGLView* */
     void *Cursor;      /* glutSetCursor cursor - NSCursor*, nil = GLUT_CURSOR_INHERIT */
+    void *Presenter;   /* Layer presentation state - FGPresenter*, NULL until the first swap */
+
+    /* Frame pacing, see fg_display_cocoa.m */
+    int                SwapInterval; /* refreshes per swap, 0 = do not wait */
+    void              *Clock;        /* clock LastRefresh was read from - FGDisplayClock* */
+    unsigned long long LastRefresh;  /* refresh count at the last swap */
+    unsigned long long LastSwap;     /* time of the last swap in ns, 0 = none yet */
 };
 
 /* Per NSWindow state info. Instanced only for new GLUT windows, referenced by subwindows */
