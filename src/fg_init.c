@@ -609,12 +609,15 @@ void FGAPIENTRY glutInitDisplayString( const char* displayMode )
             break;
 
         case 10:  /* "num": Select a 1-based configuration ordinal.
-                   * Track presence separately so num=0 is rejected. */
-            if ( parsed.comparison == FG_EQ && parsed.value >= 0 )
+                   * Ordinals below 1, like any out-of-range one, match
+                   * nothing. GLUT also rejects a bare "num". */
+            if ( parsed.comparison != FG_EQ )
             {
-                dsc->num     = parsed.value;
-                dsc->haveNum = GL_TRUE;
+                fgWarning( "Only '=' is supported for num: %s (ignoring)", token );
+                break;
             }
+            dsc->num     = parsed.value;
+            dsc->haveNum = GL_TRUE;
             break;
 
         case 11:  /* "red":  Red color buffer precision. Default >=1 */
@@ -668,9 +671,13 @@ void FGAPIENTRY glutInitDisplayString( const char* displayMode )
         case 18:  /* "samples":  Multisample count. Default <=4 */
             glut_state_flag |= GLUT_MULTISAMPLE;
             fghAddCriterion( dsc, FG_CAP_SAMPLES, parsed, fghMakeCriterion(FG_LTE, 4) );
-            /* Seed the coarse GLX/Cocoa pre-filter; final selection is by the
-             * criteria list. Only an exact request constrains the pre-filter. */
-            fgState.SampleNumber = ( parsed.comparison == FG_EQ ) ? parsed.value : 0;
+            /* SampleNumber is used by backends without criteria matching (EGL)
+             * and by later glutInitDisplayMode( GLUT_MULTISAMPLE ) calls, so
+             * keep it at a usable count. Criteria matching ignores it. */
+            if ( parsed.comparison == FG_EQ )
+                fgState.SampleNumber = parsed.value;
+            else if ( parsed.comparison == FG_UNSPECIFIED )
+                fgState.SampleNumber = 4;
             break;
 
         case 19:  /* "slow":  Slow-caveat formats. Bare default is >=0: permit

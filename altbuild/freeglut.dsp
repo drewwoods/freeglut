@@ -119,6 +119,10 @@ SOURCE=..\src\fg_display.c
 # End Source File
 # Begin Source File
 
+SOURCE=..\src\fg_display_string.c
+# End Source File
+# Begin Source File
+
 SOURCE=..\src\mswin\fg_display_mswin.c
 # End Source File
 # Begin Source File

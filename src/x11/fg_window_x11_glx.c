@@ -30,6 +30,7 @@
 #define ATTRIB(a) attributes[where++]=(a)
 #define ATTRIB_VAL(a,v) {ATTRIB(a); ATTRIB(v);}
 
+#ifdef USE_FBCONFIG
 /* Read every display-string capability of one FBConfig into values[],
  * indexed by FGCapability, so the shared filter/ranking logic can be used. */
 static void fghReadConfigCapabilities(Display *dpy, GLXFBConfig config, int *values)
@@ -65,7 +66,7 @@ static int fghSelectConfigByCriteria(Display *dpy, GLXFBConfig *fbconfigArray,
     int (*values)[FG_CAP_COUNT];
     int *matches;
     int matchCount = 0;
-    int i, j, chosen;
+    int i, j, pass, chosen;
 
     values  = malloc((size_t)fbconfigArraySize * sizeof(*values));
     matches = malloc((size_t)fbconfigArraySize * sizeof(*matches));
@@ -76,12 +77,26 @@ static int fghSelectConfigByCriteria(Display *dpy, GLXFBConfig *fbconfigArray,
         return -1;
     }
 
-    /* Hard filter: keep only configs that satisfy every criterion. */
     for (i = 0; i < fbconfigArraySize; i++)
-    {
         fghReadConfigCapabilities(dpy, fbconfigArray[i], values[i]);
-        if (fghCriteriaPass(c, values[i]))
-            matches[matchCount++] = i;
+
+    /* Hard filter: keep only configs that satisfy every criterion. Without
+     * GLUT_DOUBLE, glXChooseFBConfig returns double-buffered configs too;
+     * use those only if no single-buffered config matches. */
+    for (pass = 0; pass < 2 && matchCount == 0; pass++)
+    {
+        for (i = 0; i < fbconfigArraySize; i++)
+        {
+            if (pass == 0 && !(fgState.DisplayMode & GLUT_DOUBLE))
+            {
+                int doubleBuffered = 0;
+                glXGetFBConfigAttrib(dpy, fbconfigArray[i], GLX_DOUBLEBUFFER, &doubleBuffered);
+                if (doubleBuffered)
+                    continue;
+            }
+            if (fghCriteriaPass(c, values[i]))
+                matches[matchCount++] = i;
+        }
     }
 
     if (matchCount == 0)
@@ -117,7 +132,6 @@ static int fghSelectConfigByCriteria(Display *dpy, GLXFBConfig *fbconfigArray,
 
 /* Chooses a visual basing on the current display mode settings */
 
-#ifdef USE_FBCONFIG
 int fghChooseConfig(GLXFBConfig* fbconfig)
 {
   GLboolean wantIndexedMode = GL_FALSE;
@@ -126,15 +140,20 @@ int fghChooseConfig(GLXFBConfig* fbconfig)
 
   /* First we have to process the display mode settings... */
   if( fgState.DisplayMode & GLUT_INDEX ) {
-    ATTRIB_VAL( GLX_BUFFER_SIZE, 8 );
+    /* Display-string criteria may accept or require fewer than 8 bits. */
+    ATTRIB_VAL( GLX_BUFFER_SIZE, fgState.DisplayStrCriteria.haveDisplayString ? 1 : 8 );
     /*  Buffer size is selected later.  */
 
     ATTRIB_VAL( GLX_RENDER_TYPE, GLX_COLOR_INDEX_BIT );
     wantIndexedMode = GL_TRUE;
   } else {
     ATTRIB_VAL( GLX_RED_SIZE,   1 );
-    ATTRIB_VAL( GLX_GREEN_SIZE, 1 );
-    ATTRIB_VAL( GLX_BLUE_SIZE,  1 );
+    /* A "luminance" display string requires zero green and blue bits. */
+    if( !( fgState.DisplayMode & GLUT_LUMINANCE ) ||
+        !fgState.DisplayStrCriteria.haveDisplayString ) {
+      ATTRIB_VAL( GLX_GREEN_SIZE, 1 );
+      ATTRIB_VAL( GLX_BLUE_SIZE,  1 );
+    }
     /* Display-string criteria control alpha size, including zero bits. */
     if( ( fgState.DisplayMode & GLUT_ALPHA ) &&
         !fgState.DisplayStrCriteria.haveDisplayString ) {

@@ -824,7 +824,11 @@ LRESULT CALLBACK fgPlatformWindowProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPAR
         else
         {
 #if !defined(_WIN32_WCE)
-            fgSetupPixelFormat( window, GL_FALSE, PFD_MAIN_PLANE );
+            /* A display string can be impossible to satisfy. Report that here;
+             * otherwise the window would silently open without a context. */
+            if( !fgSetupPixelFormat( window, GL_FALSE, PFD_MAIN_PLANE ) &&
+                fgState.DisplayStrCriteria.haveDisplayString )
+                fgError( "Pixel format with necessary capabilities not found" );
 #endif
 
             if( ! fgState.UseCurrentContext )

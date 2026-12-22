@@ -54,7 +54,8 @@ void FGAPIENTRY glutSetOption( GLenum eWhat, int value )
         break;
 
     case GLUT_INIT_DISPLAY_MODE:
-        fgState.DisplayMode = (unsigned int)value;
+        /* Also discards any prior glutInitDisplayString() criteria. */
+        glutInitDisplayMode( (unsigned int)value );
         break;
 
     case GLUT_ACTION_ON_WINDOW_CLOSE:

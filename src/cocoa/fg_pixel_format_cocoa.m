@@ -75,7 +75,7 @@ static const FGCapability fghSamplesCaps[] = { FG_CAP_SAMPLES };
 /* Ascending search seeds, supplemented by values from the display string.
  * Returned formats are validated; sizes omitted from the search may be missed. */
 static const int fghColorSeeds[]   = { 5, 8, 10, 16 };
-static const int fghAlphaSeeds[]   = { 0, 8, 16 };
+static const int fghAlphaSeeds[]   = { 0, 2, 8, 16 };  /* 2: only way to reach RGB10_A2 */
 static const int fghAccumSeeds[]   = { 0, 8, 16, 32 };
 static const int fghDepthSeeds[]   = { 0, 16, 24, 32 };
 static const int fghStencilSeeds[] = { 0, 1, 8 };
@@ -98,7 +98,7 @@ typedef struct {
  * dimensions' combination loop. */
 static const FGCocoaDimensionInfo fghDimensions[FG_COCOA_DIM_COUNT] = {
     { fghColorCaps,   3, fghColorSeeds,   4, 16, GL_TRUE  },
-    { fghAlphaCaps,   1, fghAlphaSeeds,   3, 16, GL_TRUE  },
+    { fghAlphaCaps,   1, fghAlphaSeeds,   4, 16, GL_TRUE  },
     { fghAccumCaps,   4, fghAccumSeeds,   4, 32, GL_FALSE },
     { fghDepthCaps,   1, fghDepthSeeds,   4, 32, GL_FALSE },
     { fghStencilCaps, 1, fghStencilSeeds, 3,  8, GL_FALSE },
@@ -351,7 +351,6 @@ static void fghReadPixelFormatValues( NSOpenGLPixelFormat *pixelFormat, int *val
     /* Only hardware-accelerated formats are requested (NSOpenGLPFAAccelerated),
      * so no format ever carries a slow caveat; "slow=1" is unsatisfiable. */
     values[FG_CAP_SLOW]        = 0;
-
 }
 
 static GLboolean fghPixelFormatMatchesRequestedFlags( NSOpenGLPixelFormat *pixelFormat )
@@ -402,25 +401,20 @@ static NSOpenGLPixelFormat *fghCreatePixelFormatForRequest( GLboolean isMenu, co
     return [[NSOpenGLPixelFormat alloc] initWithAttributes:attrs];
 }
 
-/* Record a matching format. Return GL_TRUE for any match, including duplicates
- * and matches beyond the result limit. */
-static GLboolean fghRecordCandidateFormat( GLboolean isMenu, const int *request,
+/* Record a matching format. Once the result limit is reached, keep only the
+ * best-ranked formats. Return GL_TRUE for any match, recorded or not. */
+static GLboolean fghRecordCandidateFormat( NSOpenGLPixelFormat *pixelFormat, const int *request,
                                            int requests[][FG_COCOA_DIM_COUNT],
                                            int values[][FG_CAP_COUNT], int *found )
 {
-    NSOpenGLPixelFormat *pixelFormat = fghCreatePixelFormatForRequest( isMenu, request );
+    const FGDisplayStringCriteria *c = &fgState.DisplayStrCriteria;
     int       candidateValues[FG_CAP_COUNT];
     GLboolean passed;
     int       i;
 
-    if ( !pixelFormat )
-        return GL_FALSE;
-
     fghReadPixelFormatValues( pixelFormat, candidateValues );
-    passed = ( fghCriteriaPass( &fgState.DisplayStrCriteria, candidateValues ) &&
+    passed = ( fghCriteriaPass( c, candidateValues ) &&
                fghPixelFormatMatchesRequestedFlags( pixelFormat ) ) ? GL_TRUE : GL_FALSE;
-    [pixelFormat release];
-
     if ( !passed )
         return GL_FALSE;
 
@@ -429,11 +423,29 @@ static GLboolean fghRecordCandidateFormat( GLboolean isMenu, const int *request,
         if ( memcmp( values[i], candidateValues, sizeof candidateValues ) == 0 )
             return GL_TRUE;
 
-    if ( *found < FG_COCOA_MAX_RESULTS ) {
-        memcpy( values[*found], candidateValues, sizeof candidateValues );
-        memcpy( requests[*found], request, (size_t)FG_COCOA_DIM_COUNT * sizeof( int ) );
-        ( *found )++;
+    if ( *found == FG_COCOA_MAX_RESULTS ) {
+        /* The search ascends, so the formats preferred by >, >=, < and <= come
+         * last. Drop the lowest-ranked entry to make room for a better one. */
+        int worst = 0;
+
+        for ( i = 1; i < *found; i++ )
+            if ( fghCriteriaCompare( c, values[i], values[worst] ) >= 0 )
+                worst = i;
+
+        if ( fghCriteriaCompare( c, candidateValues, values[worst] ) >= 0 )
+            return GL_TRUE;
+
+        /* Close the gap to retain search order for ties. */
+        ( *found )--;
+        memmove( &values[worst], &values[worst + 1],
+                 (size_t)( *found - worst ) * sizeof( values[0] ) );
+        memmove( &requests[worst], &requests[worst + 1],
+                 (size_t)( *found - worst ) * sizeof( requests[0] ) );
     }
+
+    memcpy( values[*found], candidateValues, sizeof candidateValues );
+    memcpy( requests[*found], request, (size_t)FG_COCOA_DIM_COUNT * sizeof( int ) );
+    ( *found )++;
     return GL_TRUE;
 }
 
@@ -463,21 +475,34 @@ static int fghCollectCandidateFormats( GLboolean isMenu,
     }
 
     for ( ; ; ) {
-        GLboolean landed = GL_FALSE;
+        GLboolean done = GL_FALSE;
         int ci, ai;
 
         for ( d = FG_COCOA_DIM_FIRST_FANOUT; d < FG_COCOA_DIM_COUNT; d++ )
             request[d] = candidates[d][index[d]];
 
-        for ( ci = 0; ci < candidateCount[FG_COCOA_DIM_COLOR] && !landed; ci++ ) {
-            for ( ai = 0; ai < candidateCount[FG_COCOA_DIM_ALPHA] && !landed; ai++ ) {
+        for ( ci = 0; ci < candidateCount[FG_COCOA_DIM_COLOR] && !done; ci++ ) {
+            for ( ai = 0; ai < candidateCount[FG_COCOA_DIM_ALPHA] && !done; ai++ ) {
+                NSOpenGLPixelFormat *pixelFormat;
+
                 request[FG_COCOA_DIM_COLOR] = candidates[FG_COCOA_DIM_COLOR][ci];
                 request[FG_COCOA_DIM_ALPHA] = candidates[FG_COCOA_DIM_ALPHA][ai];
 
                 if ( ++tried > FG_COCOA_MAX_REQUESTS )
                     return found;
 
-                landed = fghRecordCandidateFormat( isMenu, request, requests, values, &found );
+                pixelFormat = fghCreatePixelFormatForRequest( isMenu, request );
+                if ( !pixelFormat ) {
+                    /* If even the smallest color and alpha request fails, this
+                     * combination is unsupported; larger requests would only
+                     * use up the request limit. */
+                    if ( ci == 0 && ai == 0 )
+                        done = GL_TRUE;
+                    continue;
+                }
+
+                done = fghRecordCandidateFormat( pixelFormat, request, requests, values, &found );
+                [pixelFormat release];
             }
         }
 

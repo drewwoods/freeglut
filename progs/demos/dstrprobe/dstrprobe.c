@@ -291,9 +291,7 @@ static void print_probe_result_detail( const char *displayString, const ProbeRes
 static void format_col_int( char *buf, int val, int width )
 {
     if ( val >= 0 ) {
-        char fmt[16];
-        sprintf( fmt, "%%%dd", width );
-        sprintf( buf, fmt, val );
+        sprintf( buf, "%*d", width, val );
     } else {
         int i;
         for ( i = 0; i < width - 1; i++ ) {
@@ -307,9 +305,7 @@ static void format_col_int( char *buf, int val, int width )
 static void format_col_hex( char *buf, int val, int width )
 {
     if ( val >= 0 ) {
-        char fmt[16];
-        sprintf( fmt, "0x%%0%dx", width - 2 );
-        sprintf( buf, fmt, val );
+        sprintf( buf, "0x%0*x", width - 2, (unsigned int)val );
     } else {
         int i;
         for ( i = 0; i < width; i++ ) {
@@ -667,6 +663,13 @@ static const ComparisonCase g_comparison_cases[] = {
     COMPARISON_CASE( "aux_neq_usable", "auxbufs=2", "auxbufs!=1 auxbufs>0", auxBuffers, GE, 2 ),
     COMPARISON_CASE( "buffer_total_bits", "rgba=8", "rgba=8 buffer=32", bufferBits, EQ, 32 ),
     COMPARISON_CASE( "stereo_exclusion", "rgb stereo=0", "rgb stereo!=1", stereo, EQ, 0 ),
+    /* A long list of open-ended criteria must not exhaust the search before
+     * the highest-ranked formats are considered. */
+    COMPARISON_CASE( "many_criteria_ranking", "acca>=8 depth>=12 slow=0",
+                     "acca>=0 depth>=0 stencil>=0 auxbufs>=0 samples>=0 slow=0", depthBits, GE, -1 ),
+    /* Unspecified alpha is "~0", which permits the 2 alpha bits of RGB10_A2. */
+    COMPARISON_CASE( "rgb10_without_alpha", "red=10 green=10 blue=10 alpha=2",
+                     "red=10 green=10 blue=10", redBits, EQ, 10 ),
 };
 
 static int run_comparison_tests( int *skipped )
@@ -701,6 +704,55 @@ static int run_comparison_tests( int *skipped )
                 test->attribute, comparison_name( test->comparison ), referenceValue,
                 actual.haveDetails ? actualValue : -1, actual.possible, test->referenceString, test->displayString );
     }
+    return failures;
+}
+
+static void unused_menu_callback( int value )
+{
+    (void)value;
+}
+
+/* A display string must not leak into menus, nor into the windows created
+ * after a later glutInitDisplayMode(). */
+static int run_state_tests( void )
+{
+    const unsigned int multisampleMode = GLUT_RGB | GLUT_DOUBLE | GLUT_MULTISAMPLE;
+    ProbeResult baseline, after;
+    int window, firstMenu, secondMenu, passed;
+    int failures = 0;
+
+    glutInitDisplayString( "rgb double samples=4" );
+    glutInitDisplayMode( multisampleMode );
+    probe_display_string( 1, &baseline );
+    glutInitDisplayString( "rgb double samples>=2" );
+    glutInitDisplayMode( multisampleMode );
+    probe_display_string( 1, &after );
+    passed = baseline.possible == after.possible && baseline.samples == after.samples;
+    if ( !passed )
+        failures++;
+    printf( "state=multisample_mode_after_string status=%s%s%s samples expected=%d actual=%d\n",
+            passed ? ansi_green( ) : ansi_red( ), passed ? "pass" : "fail", ansi_reset( ),
+            baseline.samples, after.samples );
+
+    /* An unsatisfiable string must not affect menus. The first menu may be
+     * created differently from later ones, so test two. Implementations exit
+     * when they cannot open a menu window: announce the test beforehand. */
+    glutInitDisplayMode( GLUT_RGB | GLUT_DOUBLE | GLUT_DEPTH );
+    window = glutCreateWindow( "dstrprobe" );
+    glutInitDisplayString( "rgb depth>256" );
+    printf( "state=menus_after_impossible_string (exits on failure)\n" );
+    fflush( stdout );
+    firstMenu  = glutCreateMenu( unused_menu_callback );
+    secondMenu = glutCreateMenu( unused_menu_callback );
+    passed     = firstMenu > 0 && secondMenu > 0;
+    if ( !passed )
+        failures++;
+    printf( "state=menus_after_impossible_string status=%s%s%s\n",
+            passed ? ansi_green( ) : ansi_red( ), passed ? "pass" : "fail", ansi_reset( ) );
+    glutDestroyMenu( secondMenu );
+    glutDestroyMenu( firstMenu );
+    glutDestroyWindow( window );
+
     return failures;
 }
 
@@ -756,6 +808,7 @@ static int run_self_test( int summaryMode )
                                     &results[i], i );
 
     failures += run_comparison_tests( &skipped );
+    failures += run_state_tests( );
     printf( "self_test_skipped=%d\n", skipped );
     printf( "self_test_failures=%d\n", failures );
     return failures ? 1 : 0;

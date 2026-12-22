@@ -264,7 +264,9 @@ static void fghFillPixelFormatAttributes( int *attributes, const PIXELFORMATDESC
 /* Read every display-string capability of one pixel format into values[],
  * indexed by FGCapability, so the shared filter/ranking logic can be used.
  * Returns GL_FALSE for formats that cannot back a GLUT window (wrong color
- * model, missing double buffering / stereo when those were requested).
+ * model, stereo mismatch, missing double buffering when requested), and for
+ * double-buffered formats when single buffering was requested, unless
+ * allowDoubleForSingle is set.
  *
  * When WGL_ARB_pixel_format is available (getAttribiv non-NULL) the
  * attributes come from wglGetPixelFormatAttribivARB, which also exposes
@@ -272,30 +274,31 @@ static void fghFillPixelFormatAttributes( int *attributes, const PIXELFORMATDESC
  * otherwise fall back to the PIXELFORMATDESCRIPTOR, with samples = 0. */
 static GLboolean fghReadPixelFormatValues( HDC hdc, int pixelformat,
                                            PFNWGLGETPIXELFORMATATTRIBIVARBPROC getAttribiv,
-                                           int *values )
+                                           GLboolean allowDoubleForSingle, int *values )
 {
     if ( getAttribiv )
     {
-        static const int attribs[19] = {
+        static const int attribs[18] = {
             WGL_DRAW_TO_WINDOW_ARB, WGL_SUPPORT_OPENGL_ARB,
             WGL_DOUBLE_BUFFER_ARB, WGL_STEREO_ARB, WGL_PIXEL_TYPE_ARB,
             WGL_RED_BITS_ARB, WGL_GREEN_BITS_ARB, WGL_BLUE_BITS_ARB,
             WGL_ALPHA_BITS_ARB, WGL_DEPTH_BITS_ARB, WGL_STENCIL_BITS_ARB,
             WGL_ACCUM_RED_BITS_ARB, WGL_ACCUM_GREEN_BITS_ARB,
             WGL_ACCUM_BLUE_BITS_ARB, WGL_ACCUM_ALPHA_BITS_ARB,
-            WGL_SAMPLES_ARB, WGL_AUX_BUFFERS_ARB, WGL_COLOR_BITS_ARB,
-            WGL_ACCELERATION_ARB
+            WGL_AUX_BUFFERS_ARB, WGL_COLOR_BITS_ARB, WGL_ACCELERATION_ARB
         };
-        int v[19];
+        int samplesAttrib = WGL_SAMPLES_ARB;
+        int samples       = 0;
+        int v[18];
 
-        if ( !getAttribiv( hdc, pixelformat, 0, 19, attribs, v ) )
+        if ( !getAttribiv( hdc, pixelformat, 0, 18, attribs, v ) )
             return GL_FALSE;
 
         if ( !v[0] || !v[1] )
             return GL_FALSE;
-        if ( ( fgState.DisplayMode & GLUT_DOUBLE ) && !v[2] )
+        if ( ( fgState.DisplayMode & GLUT_DOUBLE ) ? !v[2] : ( v[2] && !allowDoubleForSingle ) )
             return GL_FALSE;
-        if ( ( fgState.DisplayMode & GLUT_STEREO ) && !v[3] )
+        if ( !( fgState.DisplayMode & GLUT_STEREO ) != !v[3] )
             return GL_FALSE;
         if ( v[4] != ( ( fgState.DisplayMode & GLUT_INDEX ) ?
                            WGL_TYPE_COLORINDEX_ARB : WGL_TYPE_RGBA_ARB ) )
@@ -313,6 +316,12 @@ static GLboolean fghReadPixelFormatValues( HDC hdc, int pixelformat,
                 return GL_FALSE;
         }
 
+        /* WGL_SAMPLES_ARB is only valid with WGL_ARB_multisample, and an
+         * unsupported attribute fails a whole batch query, so query it
+         * separately and treat failure as no multisampling. */
+        if ( !getAttribiv( hdc, pixelformat, 0, 1, &samplesAttrib, &samples ) )
+            samples = 0;
+
         values[FG_CAP_RED]         = v[5];
         values[FG_CAP_GREEN]       = v[6];
         values[FG_CAP_BLUE]        = v[7];
@@ -323,12 +332,12 @@ static GLboolean fghReadPixelFormatValues( HDC hdc, int pixelformat,
         values[FG_CAP_ACCUM_GREEN] = v[12];
         values[FG_CAP_ACCUM_BLUE]  = v[13];
         values[FG_CAP_ACCUM_ALPHA] = v[14];
-        values[FG_CAP_SAMPLES]     = v[15];
-        values[FG_CAP_AUX]         = v[16];
-        values[FG_CAP_BUFFER]      = v[17];
+        values[FG_CAP_SAMPLES]     = samples;
+        values[FG_CAP_AUX]         = v[15];
+        values[FG_CAP_BUFFER]      = v[16];
         /* Per the GLUT man page, "slow" on Win32 means a generic
          * (software-rendered) format; WGL reports that as no acceleration. */
-        values[FG_CAP_SLOW]        = ( v[18] == WGL_NO_ACCELERATION_ARB ) ? 1 : 0;
+        values[FG_CAP_SLOW]        = ( v[17] == WGL_NO_ACCELERATION_ARB ) ? 1 : 0;
         return GL_TRUE;
     }
     else
@@ -340,9 +349,11 @@ static GLboolean fghReadPixelFormatValues( HDC hdc, int pixelformat,
 
         if ( !( pfd.dwFlags & PFD_DRAW_TO_WINDOW ) || !( pfd.dwFlags & PFD_SUPPORT_OPENGL ) )
             return GL_FALSE;
-        if ( ( fgState.DisplayMode & GLUT_DOUBLE ) && !( pfd.dwFlags & PFD_DOUBLEBUFFER ) )
+        if ( ( fgState.DisplayMode & GLUT_DOUBLE ) ?
+                 !( pfd.dwFlags & PFD_DOUBLEBUFFER ) :
+                 ( ( pfd.dwFlags & PFD_DOUBLEBUFFER ) && !allowDoubleForSingle ) )
             return GL_FALSE;
-        if ( ( fgState.DisplayMode & GLUT_STEREO ) && !( pfd.dwFlags & PFD_STEREO ) )
+        if ( !( fgState.DisplayMode & GLUT_STEREO ) != !( pfd.dwFlags & PFD_STEREO ) )
             return GL_FALSE;
         if ( pfd.iPixelType != ( ( fgState.DisplayMode & GLUT_INDEX ) ?
                                      PFD_TYPE_COLORINDEX : PFD_TYPE_RGBA ) )
@@ -396,7 +407,7 @@ static int fghChoosePixelFormatByCriteria( HDC hdc )
     int  *matches     = NULL;
     int   matchCount  = 0;
     int   formatCount = 0;
-    int   i, j, chosen = 0;
+    int   i, j, pass, chosen = 0;
 
     if ( contextBefore )
         getAttribiv = (PFNWGLGETPIXELFORMATATTRIBIVARBPROC)
@@ -462,12 +473,18 @@ static int fghChoosePixelFormatByCriteria( HDC hdc )
     }
     if ( values && matches )
     {
-        /* Hard filter: keep only formats that satisfy every criterion. */
-        for ( i = 1; i <= formatCount; i++ )
+        /* Hard filter: keep only formats that satisfy every criterion. If
+         * single buffering was requested, use double-buffered formats only
+         * when no single-buffered one matches. */
+        for ( pass = 0; pass < 2 && matchCount == 0; pass++ )
         {
-            if ( fghReadPixelFormatValues( hdc, i, getAttribiv, values[i - 1] ) &&
-                 fghCriteriaPass( c, values[i - 1] ) )
-                matches[matchCount++] = i;
+            for ( i = 1; i <= formatCount; i++ )
+            {
+                if ( fghReadPixelFormatValues( hdc, i, getAttribiv,
+                                               pass ? GL_TRUE : GL_FALSE, values[i - 1] ) &&
+                     fghCriteriaPass( c, values[i - 1] ) )
+                    matches[matchCount++] = i;
+            }
         }
 
         /* Rank matches in strict left-to-right criterion precedence. Stable

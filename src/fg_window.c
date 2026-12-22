@@ -98,10 +98,20 @@ void fgOpenWindow( SFG_Window* window, const char* title,
                    GLboolean sizeUse, int w, int h,
                    GLboolean gameMode, GLboolean isSubWindow )
 {
+    GLboolean haveDisplayString = fgState.DisplayStrCriteria.haveDisplayString;
+
+    /* glutInitDisplayString() describes the application's windows. Menus are
+     * internal: a string that no configuration satisfies must not make
+     * glutCreateMenu() fail. */
+    if( window->IsMenu )
+        fgState.DisplayStrCriteria.haveDisplayString = GL_FALSE;
+
     fgPlatformOpenWindow( window, title,
                           positionUse, x, y,
                           sizeUse, w, h,
                           gameMode, isSubWindow );
+
+    fgState.DisplayStrCriteria.haveDisplayString = haveDisplayString;
 
     fgSetWindow( window );
 

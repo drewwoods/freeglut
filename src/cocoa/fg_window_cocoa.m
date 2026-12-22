@@ -109,6 +109,7 @@ static void fghCocoaContentOriginToFreeglut( const SFG_Window *window, NSRect co
 
 - (void)releaseAllKeys;
 @end
+
 /*****************************************************************
  * Window Delegate                                               *
  *****************************************************************/

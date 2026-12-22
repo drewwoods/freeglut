@@ -158,7 +158,9 @@ Nth frame buffer configuration matching the description string.
 When not specified, glutInitDisplayString also returns the first
 (best matching) configuration.  num requires a compartor and
 numeric value.  Configurations are numbered from 1: "num=1"
-selects the best match, and "num=0" is unsatisfiable.
+selects the best match, and "num=0" is unsatisfiable.  freeglut only
+supports the "=" comparator here; any other use of num is warned about
+and ignored.
 .TP 8
 .B red
 Red color buffer precision in bits.
@@ -309,10 +311,7 @@ The window should not have a border.  Equivalent to GLUT_BORDERLESS.
 The window should not have a caption.  Equivalent to GLUT_CAPTIONLESS.
 .TP 8
 .B aux
-.TP 8
-.B auxbufs
-Number of auxiliary color buffers.  Equivalent to GLUT_AUX.  Presence of
-the bare token requests at least one auxiliary buffer.
+Synonym for \fBauxbufs\fP.
 .SH EXAMPLE
 Here is an examples using glutInitDisplayString:
 .nf
