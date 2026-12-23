@@ -42,6 +42,16 @@
  * so each frame is drawn straight after a refresh, with a whole interval to
  * spare, and is on its way as soon as it is finished. Counting per window lets
  * windows that redraw together share a refresh instead of taking one each.
+ *
+ * A frame that is not finished in time has already used up its wait. With a
+ * positive interval (vsync, the default) it waits for the next refresh anyway:
+ *
+ *   refresh n            refresh n+1          refresh n+2
+ *   | draw ............. | .... present wait  | ...
+ *
+ * so the rate drops to an even fraction of the display's, and the next frame
+ * cannot replace this one before it has been shown. With a negative interval
+ * (adaptive vsync) the next frame starts at once: a higher rate, but uneven.
  */
 
 typedef struct tagFGDisplayClock {
@@ -50,6 +60,7 @@ typedef struct tagFGDisplayClock {
     uint64_t                  refreshes;   /* guarded by clockMutex */
     uint64_t                  refreshTime; /* of the last one; guarded by clockMutex */
     uint64_t                  period;      /* guarded by clockMutex */
+    uint64_t                  lastSwap;    /* refresh in which any window last swapped */
     uint64_t                  startTime;   /* when the link was last started */
     struct tagFGDisplayClock *next;
 } FGDisplayClock;
@@ -171,6 +182,7 @@ void fgCocoaReleaseDisplayClocks( void )
 /* Wait until the window's next frame is due. */
 static void fghWaitForRefresh( FGDisplayClock *clock, SFG_PlatformContext *pContext )
 {
+    uint64_t interval = abs( pContext->SwapInterval );
     uint64_t due, now, quiet, grace, period;
 
     pthread_mutex_lock( &clockMutex );
@@ -182,7 +194,14 @@ static void fghWaitForRefresh( FGDisplayClock *clock, SFG_PlatformContext *pCont
         pContext->LastRefresh = clock->refreshes;
     }
 
-    due    = pContext->LastRefresh + pContext->SwapInterval;
+    due = pContext->LastRefresh + interval;
+
+    /* Late if a refresh has passed since the last swap of any window. If not, a
+     * frame that is already due merely shares the refresh another window waited
+     * for. */
+    if ( pContext->SwapInterval > 0 && clock->refreshes != clock->lastSwap )
+        due = MAX( due, clock->refreshes + 1 );
+
     period = clock->period;
     grace  = period * FG_CLOCK_GRACE;
     now    = fghNow( );
@@ -197,13 +216,14 @@ static void fghWaitForRefresh( FGDisplayClock *clock, SFG_PlatformContext *pCont
     }
 
     pContext->LastRefresh = clock->refreshes;
+    clock->lastSwap       = clock->refreshes;
     pthread_mutex_unlock( &clockMutex );
 
     if ( pContext->LastRefresh >= due ) {
         pContext->LastSwap = now;
     }
     else { /* the link has gone quiet */
-        uint64_t wake = pContext->LastSwap + period * pContext->SwapInterval;
+        uint64_t wake = pContext->LastSwap + period * interval;
 
         if ( now - clock->startTime > FG_CLOCK_RESTART_INTERVAL ) {
             fghStopClock( clock );
@@ -226,7 +246,7 @@ void fgPlatformGlutSwapBuffers( SFG_PlatformDisplay *pDisplayPtr, SFG_Window *Cu
     if ( !fgCocoaPresentFrame( CurrentWindow ) )
         [(NSOpenGLContext *)CurrentWindow->Window.Context flushBuffer];
 
-    if ( pContext->SwapInterval > 0 )
+    if ( pContext->SwapInterval != 0 )
         fghWaitForRefresh( fghClockForWindow( pDisplayPtr, CurrentWindow ), pContext );
 }
 
@@ -236,18 +256,17 @@ void fgPlatformInitSwapCtl( void )
 }
 
 /*
- * As with GLX_EXT_swap_control, the interval belongs to the current window.
- * Negative intervals request adaptive vsync, where a late frame is shown
- * immediately. That is how every interval behaves here.
+ * As with GLX_EXT_swap_control, the interval belongs to the current window and
+ * starts out as 1. Negative intervals select adaptive vsync.
  */
 void fgPlatformSwapInterval( int n )
 {
     if ( fgStructure.CurrentWindow )
-        fgStructure.CurrentWindow->Window.pContext.SwapInterval = abs( n );
+        fgStructure.CurrentWindow->Window.pContext.SwapInterval = n;
 }
 
 int fgPlatformExtSupported( const char *ext )
 {
-    TODO_IMPL;
+    /* Unlike GLX and WGL, macOS has no window system extensions to list. */
     return 0;
 }

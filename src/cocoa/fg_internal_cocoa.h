@@ -92,7 +92,7 @@ struct CocoaPlatformContext {
     void *Presenter;   /* Layer presentation state - FGPresenter*, NULL until the first swap */
 
     /* Frame pacing, see fg_display_cocoa.m */
-    int                SwapInterval; /* refreshes per swap, 0 = do not wait */
+    int                SwapInterval; /* refreshes per swap, 0 = no vsync, negative = adaptive */
     void              *Clock;        /* clock LastRefresh was read from - FGDisplayClock* */
     unsigned long long LastRefresh;  /* refresh count at the last swap */
     unsigned long long LastSwap;     /* time of the last swap in ns, 0 = none yet */

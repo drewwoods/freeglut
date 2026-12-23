@@ -870,6 +870,11 @@ equivalent. If running unsynchronized is not possible, an interval of 1 will be
 used instead.
 
 
+The interval applies to the current window. Without a call to this function, it
+is 1 on MacOS X (Cocoa), and up to the OpenGL driver on other platforms, where it
+is usually also 1.
+
+
 **Changes From GLUT**
 
 

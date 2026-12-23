@@ -5,6 +5,7 @@
  *  - 0: disable vsync
  *  - 1-9: enable vsync and select the corresponding swap interval in frames
  *  - ctrl + 1-9: to select negative swap intervals (adaptive v-sync)
+ *  - =/-: add or remove 5 ms of delay per frame, to make frames late
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +13,7 @@
 #include <limits.h>
 #include <GL/freeglut.h>
 
-#if defined(unix) || defined(__unix__)
+#if defined(unix) || defined(__unix__) || defined(__APPLE__)
 #define BUILD_UNIX
 #include <unistd.h>
 #elif defined(_WIN32)
@@ -135,9 +136,9 @@ void display(void)
 	glPopMatrix();
 
 	if(delay) {
-#if defined(unix) || defined(__unix__)
+#ifdef BUILD_UNIX
 		usleep(delay * 1000);
-#elif defined(_WIN32)
+#elif defined(BUILD_WIN32)
 		Sleep(delay);
 #endif
 	}

@@ -70,9 +70,16 @@ Link with `-lGL` if you're using the X11/GLX version of freeglut, or with
 
 Frame pacing (Cocoa)
 --------------------
-`glutSwapBuffers` waits for the refresh of the display the window is on. Use
-`glutSwapInterval` to change that for the current window: 0 does not wait, and n
-shows one frame every n refreshes.
+Vsync is on by default: `glutSwapBuffers` waits for the refresh of the display
+the window is on. Use `glutSwapInterval` to change that for the current window:
+
+ - 1 (the default) shows one frame per refresh, and n one frame every n
+   refreshes. A frame that takes too long waits for the next refresh, so a
+   program that cannot keep up with a 60 Hz display runs at a steady 30 fps.
+ - -1 or -n is adaptive vsync: the same, except that a late frame does not wait.
+   A program that cannot keep up runs as fast as it can, but less evenly.
+ - 0 turns vsync off. Frames are drawn as fast as possible, and those that the
+   display has no time for are never seen.
 
 Frames are shown through a Core Animation layer that covers the window's own
 OpenGL surface. In double-buffered windows the front buffer is therefore not

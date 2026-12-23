@@ -3,7 +3,8 @@
 	freeglut 3.8 changes:
 
 	* New experimental Cocoa (native MacOS X) backend.
-	* Add glutSwapInterval, to control vsync (currently X11 and win32 only).
+	* Add glutSwapInterval, to control vsync (currently X11, win32 and
+	  Cocoa only).
 	* glutExtensionSupported now also reports platform extensions (GLX/WGL).
 	* Fix build issues with new cmake versions while maintaining
 	  compatibility with old cmake.
